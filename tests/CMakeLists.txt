@@ -211,8 +211,6 @@ if (NOT WIN32 OR NOT BUILD_SHARED_LIBS)
     llama_build_and_test(test-llama-grammar.cpp)
     llama_build_and_test(test-batch-alloc.cpp)
     llama_build_and_test(test-dfly-fusion.cpp)
-    llama_build_and_test(test-llama-grammar.cpp LINK llama)
-    llama_build_and_test(test-batch-alloc.cpp LINK llama)
     llama_build_and_test(test-chat.cpp WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
     target_include_directories(test-chat PRIVATE ${PROJECT_SOURCE_DIR}/tools/server)
     target_link_libraries(test-chat PRIVATE server-context)
@@ -277,6 +275,7 @@ if (NOT WIN32 OR NOT BUILD_SHARED_LIBS)
         ENVIRONMENT "GGML_SCHED_DEBUG_REALLOC=1"
     )
 
+    llama_build(test-recurrent-state-rollback.cpp)
     llama_test(
         test-recurrent-state-rollback
         NAME test-recurrent-state-rollback-nemotron-h
@@ -361,7 +360,6 @@ endif()
 llama_build_and_test(test-backend-ops.cpp)
 llama_build_and_test(test-moe-weighted-reduce.cpp)
 
-llama_build(test-backend-ops.cpp LINK ggml)
 
 llama_build_and_test(test-tiled-mulmat.cpp LINK ggml)
 llama_build_and_test(test-model-load-cancel.cpp LABEL "model")
@@ -382,11 +380,6 @@ llama_build_and_test(test-pq2-row-shapes.cpp)
     llama_build_and_test(test-quantize-perf.cpp)
     llama_build_and_test(test-rope.cpp)
     llama_build_and_test(test-col2im-1d.cpp)
-    llama_build_and_test(test-barrier.cpp LINK ggml)
-    llama_build_and_test(test-quantize-fns.cpp LINK ggml)
-    llama_build_and_test(test-quantize-perf.cpp LINK ggml)
-    llama_build_and_test(test-rope.cpp LINK ggml)
-    llama_build_and_test(test-col2im-1d.cpp LINK ggml)
     llama_build_and_test(test-conv-1d.cpp LINK ggml)
 endif()
 

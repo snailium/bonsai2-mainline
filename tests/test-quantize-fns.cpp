@@ -381,12 +381,8 @@ int main(int argc, char * argv[]) {
 
     num_failed += test_vec_dot_f32(verbose);
     num_failed += test_vec_dot_q(verbose);
-<<<<<<< prism
     num_failed += test_vec_dot_ternary(verbose);
-||||||| base
-=======
     num_failed += test_quantize_imatrix_degenerate(verbose);
->>>>>>> v0.7.0
 
     if (num_failed || verbose) {
         printf("%d tests failed\n", num_failed);

@@ -18,20 +18,20 @@ static llama_context * make_ctx(const common_params & params, llama_model * mode
 }
 
 static bool decode_tokens(llama_context * ctx, const std::vector<llama_token> & tokens, uint32_t count) {
-    llama_batch batch = llama_batch_init(count, 0, 1);
+    common_batch batch;
     for (uint32_t pos = 0; pos < count; ++pos) {
-        common_batch_add(batch, tokens[pos], pos, { 0 }, pos + 1 == count);
+        batch.add(tokens[pos], pos,  0 , pos + 1 == count);
     }
-    const bool ok = llama_decode(ctx, batch) == 0;
-    llama_batch_free(batch);
+    const bool ok = llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch.get()) == 0;
+    
     return ok;
 }
 
 static bool decode_one(llama_context * ctx, llama_token tok, llama_pos pos) {
-    llama_batch batch = llama_batch_init(1, 0, 1);
-    common_batch_add(batch, tok, pos, { 0 }, true);
-    const bool ok = llama_decode(ctx, batch) == 0;
-    llama_batch_free(batch);
+    common_batch batch;
+    batch.add(tok, pos,  0 , true);
+    const bool ok = llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch.get()) == 0;
+    
     return ok;
 }
 
@@ -86,19 +86,19 @@ static bool test_multi_seq_split_replay(const common_params & params, llama_mode
     // both contexts decode the identical [0, p0) prefill; only ctx_roll decodes
     // the tail, which is then rolled back so its restore is pending at replay
     for (uint32_t s = 0; s < n_seqs && ok; ++s) {
-        llama_batch batch = llama_batch_init(n_prompt, 0, 1);
+        common_batch batch;
         for (llama_pos pos = 0; pos < (llama_pos) p0; ++pos) {
-            common_batch_add(batch, tok(s, pos), pos, { (llama_seq_id) s }, false);
+            batch.add( tok(s, pos), pos, { (llama_seq_id) s }, false);
         }
-        ok = ok && llama_decode(ctx_roll, batch) == 0;
-        ok = ok && llama_decode(ctx_ref,  batch) == 0;
+        ok = ok && llama_process(ctx_roll, LLAMA_PROCESS_TYPE_DECODE, batch.get()) == 0;
+        ok = ok && llama_process(ctx_ref, LLAMA_PROCESS_TYPE_DECODE, batch.get()) == 0;
 
-        common_batch_clear(batch);
+        batch.clear();
         for (llama_pos pos = p0; pos < (llama_pos) n_prompt; ++pos) {
-            common_batch_add(batch, tok(s, pos), pos, { (llama_seq_id) s }, false);
+            batch.add( tok(s, pos), pos, { (llama_seq_id) s }, false);
         }
-        ok = ok && llama_decode(ctx_roll, batch) == 0;
-        llama_batch_free(batch);
+        ok = ok && llama_process(ctx_roll, LLAMA_PROCESS_TYPE_DECODE, batch.get()) == 0;
+        
 
         ok = ok && llama_memory_seq_rm(llama_get_memory(ctx_roll), (llama_seq_id) s, p0, -1);
 
@@ -111,16 +111,16 @@ static bool test_multi_seq_split_replay(const common_params & params, llama_mode
         return false;
     }
 
-    llama_batch batch = llama_batch_init(n_seqs*n_replay, 0, 1);
+    common_batch batch;
     for (uint32_t s = 0; s < n_seqs; ++s) {
         for (uint32_t i = 0; i < n_replay; ++i) {
             const llama_pos pos = p0 + (llama_pos) i;
-            common_batch_add(batch, tok(s, pos), pos, { (llama_seq_id) s }, true);
+            batch.add( tok(s, pos), pos, { (llama_seq_id) s }, true);
         }
     }
-    ok = llama_decode(ctx_roll, batch) == 0;
-    ok = ok && llama_decode(ctx_ref, batch) == 0;
-    llama_batch_free(batch);
+    ok = llama_process(ctx_roll, LLAMA_PROCESS_TYPE_DECODE, batch.get()) == 0;
+    ok = ok && llama_process(ctx_ref, LLAMA_PROCESS_TYPE_DECODE, batch.get()) == 0;
+    
     if (!ok) {
         fprintf(stderr, "%s : multi-seq replay decode failed\n", __func__);
         cleanup();
@@ -166,23 +166,23 @@ static bool test_multi_seq_split_replay(const common_params & params, llama_mode
     constexpr uint32_t n_tail = 4;
 
     {
-        llama_batch batch_tail = llama_batch_init(n_tail, 0, 1);
+        common_batch batch_tail;
         for (uint32_t i = 0; i < n_tail; ++i) {
             const llama_pos pos = p0 + (llama_pos) (n_replay + i);
-            common_batch_add(batch_tail, tok(0, pos + 7), pos, { 0 }, false);
+            batch_tail.add( tok(0, pos + 7), pos, { 0 }, false);
         }
-        ok = llama_decode(ctx_ref, batch_tail) == 0;
-        llama_batch_free(batch_tail);
+        ok = llama_process(ctx_ref, LLAMA_PROCESS_TYPE_DECODE, batch_tail.get()) == 0;
+        
     }
 
     float diff_tail = 0.0f;
     for (uint32_t i = 0; i < n_tail && ok; ++i) {
         const llama_pos pos = p0 + (llama_pos) (n_replay + i);
-        llama_batch batch_one = llama_batch_init(1, 0, 1);
-        common_batch_add(batch_one, tok(1, pos), pos, { 1 }, true);
-        ok = llama_decode(ctx_roll, batch_one) == 0;
-        ok = ok && llama_decode(ctx_ref, batch_one) == 0;
-        llama_batch_free(batch_one);
+        common_batch batch_one;
+        batch_one.add( tok(1, pos), pos, { 1 }, true);
+        ok = llama_process(ctx_roll, LLAMA_PROCESS_TYPE_DECODE, batch_one.get()) == 0;
+        ok = ok && llama_process(ctx_ref, LLAMA_PROCESS_TYPE_DECODE, batch_one.get()) == 0;
+        
         if (!ok) {
             break;
         }
@@ -235,21 +235,21 @@ static bool test_seq_cp_pending_rollback(const common_params & params, llama_mod
         llama_memory_t     mem = llama_get_memory(ctx);
         const llama_seq_id src = fork ? 0 : 1;
 
-        llama_batch batch = llama_batch_init(n_prompt, 0, 1);
+        common_batch batch;
         for (llama_pos pos = 0; pos < (llama_pos) n_prompt; ++pos) {
-            common_batch_add(batch, (llama_token) ((5 * pos + 3) % n_vocab), pos, { src }, false);
+            batch.add((llama_token) ((5 * pos + 3) % n_vocab), pos,  src , false);
         }
-        bool ok = llama_decode(ctx, batch) == 0;
+        bool ok = llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch.get()) == 0;
 
         ok = ok && llama_memory_seq_rm(mem, src, p0, -1);
         if (fork) {
             llama_memory_seq_cp(mem, 0, 1, -1, -1);
         }
 
-        common_batch_clear(batch);
-        common_batch_add(batch, (llama_token) (p0 % n_vocab), p0, { 1 }, true);
-        ok = ok && llama_decode(ctx, batch) == 0;
-        llama_batch_free(batch);
+        batch.clear();
+        batch.add((llama_token) (p0 % n_vocab), p0,  1 , true);
+        ok = ok && llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch.get()) == 0;
+        
 
         if (ok) {
             state[fork].resize(llama_state_seq_get_size_ext(ctx, 1, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY));
