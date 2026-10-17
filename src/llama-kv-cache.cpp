@@ -343,7 +343,9 @@ llama_kv_cache::llama_kv_cache(
             n_embd_head_v_all > 0 &&
             ggml_is_quantized(type_v) &&
             hparams.n_embd_head_v() % 64 == 0;
+        this->attn_rot_v = attn_rot_v;
 
+        this->attn_rot_k = attn_rot_k;
         if (attn_rot_k) {
             n_rot_k = 64;
 

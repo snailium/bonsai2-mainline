@@ -257,7 +257,7 @@ int main(int argc, char ** argv) {
 
     LOG_INF("%s: collecting K-cache statistics over %d chunk(s) of %d tokens\n", __func__, n_chunk, n_ctx);
 
-    common_batch batch;
+    common_batch batch(ctx);
 
     for (int i = 0; i < n_chunk; ++i) {
         const int start = i*n_ctx;

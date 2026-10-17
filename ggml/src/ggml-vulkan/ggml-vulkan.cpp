@@ -5929,7 +5929,7 @@ static void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
     ggml_vk_create_pipeline(device, device->pipeline_snake_bf16, "snake_bf16", snake_bf16_len, snake_bf16_data, "main", 4, sizeof(vk_op_snake_push_constants), {256, 1, 1}, {}, 1);
 
     ggml_vk_create_pipeline(device, device->pipeline_pool1d_f32, "pool1d_f32", pool1d_f32_len, pool1d_f32_data, "main", 2, sizeof(vk_op_pool1d_push_constants), {512, 1, 1}, {}, 1);
-    ggml_vk_create_pipeline(device, device->pipeline_pool2d_f32, "pool2d_f32", pool2d_f32_len, pool2d_f32_data, "main", 2, sizeof(vk_op_pool2d_push_constants), {512, 1, 1}, {}, 1);
+    ggml_vk_create_pipeline(device, device->pipeline_pool2d_f32, "pool2d_f32", pool2d_f32_len, pool2d_f32_data, "main", 2, sizeof(vk_op_pool2d_push_constants), {1, 1, 1}, {512}, 1);
 
     ggml_vk_create_pipeline(device, device->pipeline_rwkv_wkv6_f32, "rwkv_wkv6_f32", rwkv_wkv6_f32_len, rwkv_wkv6_f32_data, "main", 7, sizeof(vk_op_rwkv_wkv6_push_constants), {1, 1, 1}, {device->subgroup_size}, 1);
 
@@ -18202,6 +18202,36 @@ static ggml_backend_t ggml_backend_vk_device_init(ggml_backend_dev_t dev, const 
 }
 
 static bool ggml_backend_vk_device_supports_op(ggml_backend_dev_t dev, const ggml_tensor * op) {
+    // --- shapes this device or these kernels cannot compute correctly ---
+    const bool has_a = op->src[0] != nullptr;
+
+    // a single dispatch cannot cover more workgroups than the device allows (BC-250 caps dims 1
+    // and 2 at 65535) and the kernels do not split themselves
+    if (op->op == GGML_OP_MUL_MAT && (op->ne[1] > 65535 || op->ne[2] * op->ne[3] > 65535)) {
+        return false;
+    }
+    // a padded or strided batch layout on the left operand is read with a plain row stride
+    if (op->op == GGML_OP_MUL_MAT && has_a &&
+            op->src[0]->nb[2] != op->src[0]->nb[1] * op->src[0]->ne[1]) {
+        return false;
+    }
+    // The Vulkan mat-id kernels mis-compute shape after shape (strided layouts, all-experts,
+    // wide expert sets, small or unaligned k, FP4) and reset the device on some of them, while
+    // every case passes on the CPU. Bonsai 2 is dense, so this op never appears in its graph.
+    if (op->op == GGML_OP_MUL_MAT_ID) {
+        return false;
+    }
+    // FP4 weights need the OCP microscaling extension, which this build does not target
+    if (has_a && (op->src[0]->type == GGML_TYPE_MXFP4 || op->src[0]->type == GGML_TYPE_NVFP4)) {
+        return false;
+    }
+    // a block-quantized weight that does not start at element 0 lands mid-block for the flat
+    // element index get_rows.comp uses
+    if (op->op == GGML_OP_GET_ROWS && has_a && ggml_is_quantized(op->src[0]->type) &&
+            vk_tensor_offset(op->src[0]) != 0) {
+        return false;
+    }
+
     ggml_backend_vk_device_context * ctx = (ggml_backend_vk_device_context *)dev->context;
     const vk_device& device = ggml_vk_get_device(ctx->device);
 

@@ -129,7 +129,7 @@ static std::vector<llama_token> make_tokens(uint32_t n_tokens, uint32_t n_vocab,
 static std::vector<float> decode_and_get_logits(llama_context * ctx, const std::vector<llama_token> & tokens) {
     const uint32_t n_vocab = llama_vocab_n_tokens(llama_model_get_vocab(llama_get_model(ctx)));
 
-    common_batch batch;
+    common_batch batch(ctx);
     for (size_t i = 0; i < tokens.size(); i++) {
         batch.add(tokens[i], (llama_pos) i,  0 , true);
     }

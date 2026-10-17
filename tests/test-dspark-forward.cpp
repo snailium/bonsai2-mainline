@@ -184,7 +184,7 @@ static std::vector<float> run_forward(llama_context *              ctx,
     llama_set_dspark_ctx(ctx, ctx_feat.data(), n_ctx_rows, n_embd_cap, ctx_pos.data());
 
     const int32_t n_tokens = (int32_t) n_ctx_rows + block_size;
-    common_batch batch;
+    common_batch batch(ctx);
 
     for (int32_t i = 0; i < (int32_t) n_ctx_rows; ++i) {
         batch.add(0, ctx_pos[i], 0, 0);

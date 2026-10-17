@@ -18,7 +18,7 @@ static llama_context * make_ctx(const common_params & params, llama_model * mode
 }
 
 static bool decode_tokens(llama_context * ctx, const std::vector<llama_token> & tokens, uint32_t count) {
-    common_batch batch;
+    common_batch batch(ctx);
     for (uint32_t pos = 0; pos < count; ++pos) {
         batch.add(tokens[pos], pos,  0 , pos + 1 == count);
     }
@@ -28,7 +28,7 @@ static bool decode_tokens(llama_context * ctx, const std::vector<llama_token> & 
 }
 
 static bool decode_one(llama_context * ctx, llama_token tok, llama_pos pos) {
-    common_batch batch;
+    common_batch batch(ctx);
     batch.add(tok, pos,  0 , true);
     const bool ok = llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch.get()) == 0;
     
@@ -86,7 +86,7 @@ static bool test_multi_seq_split_replay(const common_params & params, llama_mode
     // both contexts decode the identical [0, p0) prefill; only ctx_roll decodes
     // the tail, which is then rolled back so its restore is pending at replay
     for (uint32_t s = 0; s < n_seqs && ok; ++s) {
-        common_batch batch;
+        common_batch batch(ctx_ref);
         for (llama_pos pos = 0; pos < (llama_pos) p0; ++pos) {
             batch.add( tok(s, pos), pos, { (llama_seq_id) s }, false);
         }
@@ -111,7 +111,7 @@ static bool test_multi_seq_split_replay(const common_params & params, llama_mode
         return false;
     }
 
-    common_batch batch;
+    common_batch batch(ctx_ref);
     for (uint32_t s = 0; s < n_seqs; ++s) {
         for (uint32_t i = 0; i < n_replay; ++i) {
             const llama_pos pos = p0 + (llama_pos) i;
@@ -166,7 +166,7 @@ static bool test_multi_seq_split_replay(const common_params & params, llama_mode
     constexpr uint32_t n_tail = 4;
 
     {
-        common_batch batch_tail;
+        common_batch batch_tail(ctx_ref);
         for (uint32_t i = 0; i < n_tail; ++i) {
             const llama_pos pos = p0 + (llama_pos) (n_replay + i);
             batch_tail.add( tok(0, pos + 7), pos, { 0 }, false);
@@ -178,7 +178,7 @@ static bool test_multi_seq_split_replay(const common_params & params, llama_mode
     float diff_tail = 0.0f;
     for (uint32_t i = 0; i < n_tail && ok; ++i) {
         const llama_pos pos = p0 + (llama_pos) (n_replay + i);
-        common_batch batch_one;
+        common_batch batch_one(ctx_ref);
         batch_one.add( tok(1, pos), pos, { 1 }, true);
         ok = llama_process(ctx_roll, LLAMA_PROCESS_TYPE_DECODE, batch_one.get()) == 0;
         ok = ok && llama_process(ctx_ref, LLAMA_PROCESS_TYPE_DECODE, batch_one.get()) == 0;
@@ -235,7 +235,7 @@ static bool test_seq_cp_pending_rollback(const common_params & params, llama_mod
         llama_memory_t     mem = llama_get_memory(ctx);
         const llama_seq_id src = fork ? 0 : 1;
 
-        common_batch batch;
+        common_batch batch(ctx);
         for (llama_pos pos = 0; pos < (llama_pos) n_prompt; ++pos) {
             batch.add((llama_token) ((5 * pos + 3) % n_vocab), pos,  src , false);
         }

@@ -425,7 +425,7 @@ int main(int argc, char ** argv) {
     }
     printf("draft length per round: n_max=%d (block_size=%d)\n", n_draft, block_size);
 
-    common_batch batch_tgt;
+    common_batch batch_tgt(ctx_dft);
 
     int64_t total_drafted = 0, total_accepted = 0, total_rounds = 0, total_predicted = 0;
     int64_t total_ar_predicted = 0;
