@@ -6555,7 +6555,19 @@ static vk_device ggml_vk_get_device(size_t idx) {
             fprintf(stderr, "RDNA_DOT_OVERRIDE: forcing integer_dot_product on for AMD (accel=%d)\n",
                     (int) shader_integer_dot_product_props.integerDotProduct4x8BitPackedSignedAccelerated);
         } else {
-            device->integer_dot_product = device->integer_dot_product && shader_integer_dot_product_props.integerDotProduct4x8BitPackedSignedAccelerated;
+            // GFX1013 (BC-250) enumerates VK_KHR_shader_integer_dot_product but RADV leaves the
+        // *Accelerated flags clear, which suppresses the q8_1 MMVQ pipelines - including the
+        // PTQ1_0 one - and drops every ternary mat-vec to the generic dequantise path.
+        // The shaders carry a compiled-in emulated dot4 fallback, so enabling it is safe.
+        // Only this device is overridden: anything that reports the flag keeps its own answer.
+        const bool rdna_dot_override =
+            device->vendor_id == VK_VENDOR_ID_AMD &&
+            device->integer_dot_product &&
+            !shader_integer_dot_product_props.integerDotProduct4x8BitPackedSignedAccelerated &&
+            device->properties.deviceID == 0x13fe;
+
+        device->integer_dot_product = rdna_dot_override ||
+            (device->integer_dot_product && shader_integer_dot_product_props.integerDotProduct4x8BitPackedSignedAccelerated);
         }
 
         device->min_imported_host_pointer_alignment = external_memory_host_props.minImportedHostPointerAlignment;
