@@ -1630,8 +1630,11 @@ void ggml_backend_sched_split_graph(ggml_backend_sched_t sched, struct ggml_cgra
     int graph_size = std::max(graph->n_nodes, graph->n_leafs) + total_inputs * 2 * sched->n_copies + n_dep_nodes;
 
     // remember the actual graph_size for performing reallocation checks later
-    sched->prev_graph_size = sched->graph_size;
-    sched->graph_size = graph_size;
+    sched->prev_graph_size  = sched->graph_size;
+    sched->graph_size       = graph_size;
+    // the fork's reallocation check reads the debug_* mirrors
+    sched->debug_prev_graph_size = sched->debug_graph_size;
+    sched->debug_graph_size      = (int) graph_size;
 
     if (sched->graph.size < graph_size) {
         sched->graph.size = graph_size;
