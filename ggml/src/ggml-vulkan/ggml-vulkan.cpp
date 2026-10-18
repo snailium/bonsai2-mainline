@@ -6547,7 +6547,16 @@ static vk_device ggml_vk_get_device(size_t idx) {
             device->coopmat_support = false;
         }
 
-        device->integer_dot_product = device->integer_dot_product && shader_integer_dot_product_props.integerDotProduct4x8BitPackedSignedAccelerated;
+        // RDNA_DOT_OVERRIDE: RADV on GFX1013 reports shaderIntegerDotProduct but not the
+        // *Accelerated flags, which would keep the q8_1 MMVQ pipelines (including the PTQ1_0
+        // one) from ever being created and force a slow generic dequant path.
+        if (device->vendor_id == VK_VENDOR_ID_AMD && device->integer_dot_product) {
+            // the extension was enumerated above; keep it on despite the *Accelerated flags
+            fprintf(stderr, "RDNA_DOT_OVERRIDE: forcing integer_dot_product on for AMD (accel=%d)\n",
+                    (int) shader_integer_dot_product_props.integerDotProduct4x8BitPackedSignedAccelerated);
+        } else {
+            device->integer_dot_product = device->integer_dot_product && shader_integer_dot_product_props.integerDotProduct4x8BitPackedSignedAccelerated;
+        }
 
         device->min_imported_host_pointer_alignment = external_memory_host_props.minImportedHostPointerAlignment;
 
