@@ -442,6 +442,20 @@ static vk_device_architecture get_device_architecture(const vk::PhysicalDevice& 
         if (subgroup_size_control_props.maxSubgroupSize == 64 && subgroup_size_control_props.minSubgroupSize == 64) {
             return vk_device_architecture::AMD_GCN;
         }
+        if (getenv("ARCHPROBE2")) {
+            fprintf(stderr, "ARCHPROBE2: name=%s | wavefrontsPerSimd=%u simdPerCU=%u maxWavesPerCU=%u | "
+                    "subg min=%u max=%u | dotMixedAccel=%d dotSignedAccel=%d dotUnsignedAccel=%d | devId=0x%x\n",
+                    props.deviceName,
+                    (unsigned) shader_core_props_amd.wavefrontsPerSimd,
+                    (unsigned) shader_core_props_amd.simdPerComputeUnit,
+                    (unsigned) shader_core_props_amd.computeUnitsPerShaderArray,
+                    (unsigned) subgroup_size_control_props.minSubgroupSize,
+                    (unsigned) subgroup_size_control_props.maxSubgroupSize,
+                    (int) integer_dot_props.integerDotProduct4x8BitPackedMixedSignednessAccelerated,
+                    (int) integer_dot_props.integerDotProduct4x8BitPackedSignedAccelerated,
+                    (int) integer_dot_props.integerDotProduct4x8BitPackedUnsignedAccelerated,
+                    (unsigned) props.deviceID);
+        }
         if (subgroup_size_control_props.maxSubgroupSize == 64 && subgroup_size_control_props.minSubgroupSize == 32) {
             // RDNA
             if (shader_core_props_amd.wavefrontsPerSimd == 20) {
