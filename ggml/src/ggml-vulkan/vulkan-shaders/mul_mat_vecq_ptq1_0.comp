@@ -113,84 +113,69 @@ void process_group(const uint j0) {
             const float sB2 = (sub != 0u) ? ds3.x : ds2.x;
             const float bias = (sub != 0u) ? (ds2.y + ds3.y) : (ds0.y + ds1.y);
 
-            // Optimized activations loading: lane 0 only loads sub-block 0..2 (q4.xyz),
-            // lane 1 loads sub-block 2..3 (q4.w, q2.xy) and elements 120..127 (yq).
-            int32_t yh0[5], yh1[5], yh2[5];
-            int32_t yl0[5], yl1[5], yl2[5];
+            // Optimized direct activations loading without 2x expansion:
+            // lane 0 loads sub-block 0..2, lane 1 loads sub-block 2..3 + qh
+            int32_t yp0[5], yp1[5], yp2[5];
             int32_t yq0 = 0, yq1 = 0;
             if (sub == 0u) {
                 [[unroll]] for (uint t = 0; t < 5; ++t) {
                     const uvec4 q4 = data_b_u128[(bbase >> 2u) + t];
-                    const uint y0 = q4.x;
-                    const uint y1 = q4.y;
-                    const uint y2 = q4.z;
-                    yh0[t] = int32_t(y0 & 0xFF00FF00u);
-                    yh1[t] = int32_t(y1 & 0xFF00FF00u);
-                    yh2[t] = int32_t(y2 & 0xFF00FF00u);
-                    yl0[t] = int32_t((y0 << 8u) & 0xFF00FF00u);
-                    yl1[t] = int32_t((y1 << 8u) & 0xFF00FF00u);
-                    yl2[t] = int32_t((y2 << 8u) & 0xFF00FF00u);
+                    yp0[t] = int32_t(q4.x);
+                    yp1[t] = int32_t(q4.y);
+                    yp2[t] = int32_t(q4.z);
                 }
             } else {
                 [[unroll]] for (uint t = 0; t < 5; ++t) {
-                    const uint  y0 = data_b_u32[bbase + 4u*t + 3u];
+                    yp0[t] = int32_t(data_b_u32[bbase + 4u*t + 3u]);
                     const uvec2 q2 = data_b_u64[(bbase >> 1u) + 10u + t];
-                    const uint y1 = q2.x;
-                    const uint y2 = q2.y;
-                    yh0[t] = int32_t(y0 & 0xFF00FF00u);
-                    yh1[t] = int32_t(y1 & 0xFF00FF00u);
-                    yh2[t] = int32_t(y2 & 0xFF00FF00u);
-                    yl0[t] = int32_t((y0 << 8u) & 0xFF00FF00u);
-                    yl1[t] = int32_t((y1 << 8u) & 0xFF00FF00u);
-                    yl2[t] = int32_t((y2 << 8u) & 0xFF00FF00u);
+                    yp1[t] = int32_t(q2.x);
+                    yp2[t] = int32_t(q2.y);
                 }
                 const uvec2 yq = data_b_u64[(bbase >> 1u) + 15u];
                 yq0 = int32_t(yq.x);
                 yq1 = int32_t(yq.y);
             }
 
-            [[unroll]] for (uint n = 0; n < num_rows_g; ++n) {
+            uint v0l[NUM_ROWS], v0h[NUM_ROWS];
+            uint v1l[NUM_ROWS], v1h[NUM_ROWS];
+            uint v2l[NUM_ROWS], v2h[NUM_ROWS];
+            uint w6[NUM_ROWS];
+            float da[NUM_ROWS];
+            [[unroll]] for (uint n = 0; n < NUM_ROWS; ++n) {
                 const uint abase = arow[n] + blk * PTQ1_0_DWORDS;
                 const uint w0 = data_a_u32[abase + 3u*sub];
                 const uint w1 = data_a_u32[abase + 3u*sub + 1u];
                 const uint w2 = data_a_u32[abase + 3u*sub + 2u];
-                const uint w6 = data_a_u32[abase + 6u];
+                w6[n] = data_a_u32[abase + 6u];
+                da[n] = unpackHalf2x16(w6[n]).y;
+                v0l[n] = w0 & 0x00FF00FFu;
+                v0h[n] = (w0 >> 8u) & 0x00FF00FFu;
+                v1l[n] = w1 & 0x00FF00FFu;
+                v1h[n] = (w1 >> 8u) & 0x00FF00FFu;
+                v2l[n] = w2 & 0x00FF00FFu;
+                v2h[n] = (w2 >> 8u) & 0x00FF00FFu;
+            }
 
-                const float da = unpackHalf2x16(w6).y;
+            int32_t accA0[NUM_ROWS], accA1[NUM_ROWS], accA2[NUM_ROWS];
+            int32_t accB0[NUM_ROWS], accB1[NUM_ROWS], accB2[NUM_ROWS];
+            [[unroll]] for (uint n = 0; n < NUM_ROWS; ++n) {
+                accA0[n] = 0; accA1[n] = 0; accA2[n] = 0;
+                accB0[n] = 0; accB1[n] = 0; accB2[n] = 0;
+            }
 
-                uint v0l = w0 & 0x00FF00FFu;
-                uint v0h = (w0 >> 8u) & 0x00FF00FFu;
-                uint v1l = w1 & 0x00FF00FFu;
-                uint v1h = (w1 >> 8u) & 0x00FF00FFu;
-                uint v2l = w2 & 0x00FF00FFu;
-                uint v2h = (w2 >> 8u) & 0x00FF00FFu;
+            #define STEP_LEVEL_SINGLE(acc_a, acc_b, t, last)             {                 [[unroll]] for (uint n = 0; n < NUM_ROWS; ++n) {                     const uint wl0 = MUL3(v0l[n]); const uint wh0 = MUL3(v0h[n]);                     const uint wl1 = MUL3(v1l[n]); const uint wh1 = MUL3(v1h[n]);                     const uint wl2 = MUL3(v2l[n]); const uint wh2 = MUL3(v2h[n]);                     if (!last) {                         v0l[n] = wl0 & 0x00FF00FFu; v0h[n] = wh0 & 0x00FF00FFu;                         v1l[n] = wl1 & 0x00FF00FFu; v1h[n] = wh1 & 0x00FF00FFu;                         v2l[n] = wl2 & 0x00FF00FFu; v2h[n] = wh2 & 0x00FF00FFu;                     }                     const int32_t q0 = int32_t(((wl0 >> 8u) & 0x00FF00FFu) | (wh0 & 0xFF00FF00u));                     const int32_t q1 = int32_t(((wl1 >> 8u) & 0x00FF00FFu) | (wh1 & 0xFF00FF00u));                     const int32_t q2 = int32_t(((wl2 >> 8u) & 0x00FF00FFu) | (wh2 & 0xFF00FF00u));                     acc_a[n] = DOT4(q0, yp0[t], acc_a[n]);                     acc_b[n] = DOT4(q1, yp1[t], acc_b[n]);                     acc_b[n] = DOT4(q2, yp2[t], acc_b[n]);                 }             }
 
-                int32_t accA0 = 0, accA1 = 0, accA2 = 0;
-                int32_t accB0 = 0, accB1 = 0, accB2 = 0;
+            STEP_LEVEL_SINGLE(accA0, accB0, 0, false);
+            STEP_LEVEL_SINGLE(accA0, accB0, 1, false);
+            STEP_LEVEL_SINGLE(accA1, accB1, 2, false);
+            STEP_LEVEL_SINGLE(accA1, accB1, 3, false);
+            STEP_LEVEL_SINGLE(accA2, accB2, 4, true);
 
-                TRIT_LEVEL(v0l, v0h, yl0[0], yh0[0], accA0);
-                TRIT_LEVEL(v1l, v1h, yl1[0], yh1[0], accB0);
-                TRIT_LEVEL(v2l, v2h, yl2[0], yh2[0], accB0);
+            #undef STEP_LEVEL_SINGLE
 
-                TRIT_LEVEL(v0l, v0h, yl0[1], yh0[1], accA0);
-                TRIT_LEVEL(v1l, v1h, yl1[1], yh1[1], accB0);
-                TRIT_LEVEL(v2l, v2h, yl2[1], yh2[1], accB0);
-
-                TRIT_LEVEL(v0l, v0h, yl0[2], yh0[2], accA1);
-                TRIT_LEVEL(v1l, v1h, yl1[2], yh1[2], accB1);
-                TRIT_LEVEL(v2l, v2h, yl2[2], yh2[2], accB1);
-
-                TRIT_LEVEL(v0l, v0h, yl0[3], yh0[3], accA1);
-                TRIT_LEVEL(v1l, v1h, yl1[3], yh1[3], accB1);
-                TRIT_LEVEL(v2l, v2h, yl2[3], yh2[3], accB1);
-
-                TRIT_LEVEL_LAST(v0l, v0h, yl0[4], yh0[4], accA2);
-                TRIT_LEVEL_LAST(v1l, v1h, yl1[4], yh1[4], accB2);
-                TRIT_LEVEL_LAST(v2l, v2h, yl2[4], yh2[4], accB2);
-
-                // qh: four trit levels of two bytes -> elements 120 + 2n + h, all in sub-block 3 (accB2 on lane 1). Lane 0 decodes zeros.
-                if (sub != 0u) {
-                    uint vq = (w6 & 0xFFu) | ((w6 & 0xFF00u) << 8u);
+            if (sub != 0u) {
+                [[unroll]] for (uint n = 0; n < NUM_ROWS; ++n) {
+                    uint vq = (w6[n] & 0xFFu) | ((w6[n] & 0xFF00u) << 8u);
                     uint wq;
                     wq = MUL3(vq); vq = wq & 0x00FF00FFu;
                     int32_t q01 = int32_t(((wq >> 8u) & 0x3u) | ((wq >> 16u) & 0x300u));
@@ -200,17 +185,19 @@ void process_group(const uint j0) {
                     int32_t q23 = int32_t(((wq >> 8u) & 0x3u) | ((wq >> 16u) & 0x300u));
                     wq = MUL3(vq);
                     q23 |= int32_t(((wq << 8u) & 0x30000u) | (wq & 0x03000000u));
-                    accB2 = DOT4(q01, yq0, accB2);
-                    accB2 = DOT4(q23, yq1, accB2);
+                    accB2[n] = DOT4(q01, yq0, accB2[n]);
+                    accB2[n] = DOT4(q23, yq1, accB2[n]);
                 }
+            }
 
-                const float sum = fma(sA0, float(accA0),
-                                  fma(sA1, float(accA1),
-                                  fma(sA2, float(accA2),
-                                  fma(sB0, float(accB0),
-                                  fma(sB1, float(accB1),
-                                  fma(sB2, float(accB2), -bias))))));
-                temp[j0][n] = fma(da, sum, temp[j0][n]);
+            [[unroll]] for (uint n = 0; n < NUM_ROWS; ++n) {
+                const float sum = fma(sA0, float(accA0[n]),
+                                  fma(sA1, float(accA1[n]),
+                                  fma(sA2, float(accA2[n]),
+                                  fma(sB0, float(accB0[n]),
+                                  fma(sB1, float(accB1[n]),
+                                  fma(sB2, float(accB2[n]), -bias))))));
+                temp[j0][n] = fma(da[n], sum, temp[j0][n]);
             }
         }
         return;
