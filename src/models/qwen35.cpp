@@ -168,7 +168,7 @@ llama_model_qwen35::graph::graph(const llama_model & model, const llm_graph_para
             gdn_state_rows_dev_ok = false;
         }
         if (strcmp(reg_name, "MTL") != 0 && strcmp(reg_name, "CUDA") != 0 &&
-            strcmp(reg_name, "ROCm") != 0 && strcmp(reg_name, "MUSA") != 0 && strcmp(reg_name, "CPU") != 0) {
+            strcmp(reg_name, "ROCm") != 0 && strcmp(reg_name, "MUSA") != 0 && strcmp(reg_name, "CPU") != 0 && strcmp(reg_name, "Vulkan") != 0) {
             gdn_raw_gates_dev_ok = false;
         }
     }
