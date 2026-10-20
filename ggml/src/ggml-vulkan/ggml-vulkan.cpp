@@ -7432,9 +7432,16 @@ static void ggml_vk_print_gpu_info(size_t idx) {
     const size_t subgroup_size = (default_subgroup_size != 0) ? default_subgroup_size : subgroup_props.subgroupSize;
     const bool uma = props2.properties.deviceType == vk::PhysicalDeviceType::eIntegratedGpu;
 
-    integer_dot_product = integer_dot_product
+    const bool rdna_dot_override_info =
+        props2.properties.vendorID == VK_VENDOR_ID_AMD &&
+        integer_dot_product &&
+        !shader_integer_dot_product_props.integerDotProduct4x8BitPackedSignedAccelerated &&
+        props2.properties.deviceID == 0x13fe;
+
+    integer_dot_product = rdna_dot_override_info ||
+                       (integer_dot_product
                        && shader_integer_dot_product_props.integerDotProduct4x8BitPackedSignedAccelerated
-                       && shader_integer_dot_product_features.shaderIntegerDotProduct;
+                       && shader_integer_dot_product_features.shaderIntegerDotProduct);
 
     coopmat_support = coopmat_support
 #if defined(GGML_VULKAN_COOPMAT_GLSLC_SUPPORT)
