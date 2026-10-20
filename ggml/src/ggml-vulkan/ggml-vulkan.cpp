@@ -938,6 +938,7 @@ struct vk_device_struct {
 
     vk_pipeline pipeline_matmul_split_k_reduce;
     vk_pipeline pipeline_quantize_q8_1_x4;
+    vk_pipeline pipeline_fwht_signed_quantize_q8_1;
 
     vk_pipeline pipeline_dequant[GGML_TYPE_COUNT];
     vk_pipeline pipeline_dequant_transpose[GGML_TYPE_COUNT]; // fused dequant+transpose for FA quant-KV
@@ -1427,6 +1428,13 @@ struct vk_op_push_constants {
     float param2;
     float param3;
     float param4;
+};
+
+struct vk_op_fwht_signed_quantize_q8_1_push_constants {
+    uint32_t n_rows;
+    uint32_t src_offset;
+    uint32_t signs_offset;
+    float scale;
 };
 
 struct vk_op_fwht_push_constants {
@@ -5584,6 +5592,9 @@ static void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
     } else {
         ggml_vk_create_pipeline(device, device->pipeline_quantize_q8_1_x4, "quantize_q8_1_x4", quantize_q8_1_x4_len, quantize_q8_1_x4_data, "main", 2, sizeof(vk_quantize_q8_1_push_constants), {32 * device->subgroup_size / 8, 1, 1}, { device->subgroup_size }, 1);
     }
+    if (device->subgroup_size == 32) {
+        ggml_vk_create_pipeline(device, device->pipeline_fwht_signed_quantize_q8_1, "fwht_signed_quantize_q8_1", fwht_signed_quantize_q8_1_len, fwht_signed_quantize_q8_1_data, "main", 3, sizeof(vk_op_fwht_signed_quantize_q8_1_push_constants), {32, 1, 1}, { 32, 1024 }, 1);
+    }
 
     for (uint32_t i = 0; i < p021_max_gqa_ratio; ++i) {
         if (device->subgroup_arithmetic && device->subgroup_require_full_support) {
@@ -9297,6 +9308,71 @@ static vk_pipeline ggml_vk_get_quantize_pipeline(ggml_backend_vk_context * ctx, 
     }
 }
 
+static bool ggml_vk_find_signed_fwht_srcs(const ggml_tensor * src1, const ggml_tensor ** out_x, const ggml_tensor ** out_signs) {
+    if (!src1 || src1->type != GGML_TYPE_F32) return false;
+    const ggml_tensor * mm = nullptr;
+    if (src1->op == GGML_OP_RESHAPE && src1->src[0] && src1->src[0]->op == GGML_OP_MUL_MAT) {
+        mm = src1->src[0];
+    } else if (src1->op == GGML_OP_MUL_MAT) {
+        mm = src1;
+    }
+    if (!mm || ggml_get_op_params_i32(mm, 1) != GGML_HINT_SRC0_IS_HADAMARD) {
+        return false;
+    }
+    const ggml_tensor * rot = mm->src[0];
+    if (!rot || rot->ne[0] != 1024) {
+        return false;
+    }
+    const ggml_tensor * reshape = mm->src[1];
+    if (!reshape || reshape->op != GGML_OP_RESHAPE || !reshape->src[0]) {
+        return false;
+    }
+    const ggml_tensor * mul = reshape->src[0];
+    if (mul->op != GGML_OP_MUL || !mul->src[0] || !mul->src[1]) {
+        return false;
+    }
+    const ggml_tensor * x = mul->src[0];
+    const ggml_tensor * signs = mul->src[1];
+    if (x->type != GGML_TYPE_F32 || signs->type != GGML_TYPE_F32) {
+        return false;
+    }
+    if (!ggml_is_contiguous(x) || !ggml_is_contiguous(signs)) {
+        return false;
+    }
+    *out_x = x;
+    *out_signs = signs;
+    return true;
+}
+
+static void ggml_vk_fwht_signed_quantize_q8_1(
+    ggml_backend_vk_context * ctx,
+    vk_context & subctx,
+    const ggml_tensor * x,
+    const ggml_tensor * signs,
+    const vk_subbuffer & out_buf,
+    uint32_t ne) {
+
+    vk_pipeline pipeline = ctx->device->pipeline_fwht_signed_quantize_q8_1;
+    GGML_ASSERT(pipeline != nullptr);
+
+    const uint32_t n_rows = ne / 1024;
+    GGML_ASSERT(ne % 1024 == 0);
+
+    vk_subbuffer x_buf     = ggml_vk_tensor_subbuffer(ctx, x, true);
+    vk_subbuffer signs_buf = ggml_vk_tensor_subbuffer(ctx, signs, true);
+
+    ggml_pipeline_request_descriptor_sets(ctx, pipeline, 1);
+
+    vk_op_fwht_signed_quantize_q8_1_push_constants pc;
+    pc.n_rows = n_rows;
+    pc.src_offset = x_buf.offset / sizeof(float);
+    pc.signs_offset = signs_buf.offset / sizeof(float);
+    pc.scale = 1.0f / sqrtf(1024.0f);
+
+    ggml_vk_dispatch_pipeline(ctx, subctx, pipeline, { x_buf, out_buf, signs_buf }, pc, { n_rows, 1, 1 });
+    ggml_vk_sync_buffers(ctx, subctx);
+}
+
 static void ggml_vk_quantize_q8_1(ggml_backend_vk_context * ctx, vk_context& subctx, const vk_subbuffer & in, const vk_subbuffer & out, uint32_t ne) {
     VK_LOG_DEBUG("ggml_vk_quantize_q8_1(" << "buffer in size=" << in.buffer->size << ", buffer out size=" << out.buffer->size << ", " << ne << ")");
 
@@ -9562,7 +9638,15 @@ static void ggml_vk_mul_mat_q_f16(ggml_backend_vk_context * ctx, vk_context& sub
             if (ctx->prealloc_y_need_sync) {
                 ggml_vk_sync_buffers(ctx, subctx);
             }
-            ggml_vk_quantize_q8_1(ctx, subctx, ggml_vk_subbuffer(ctx, d_Qy, qy_buf_offset), ggml_vk_subbuffer(ctx, d_Y, 0), y_ne);
+            const ggml_tensor * fwht_x = nullptr;
+            const ggml_tensor * fwht_signs = nullptr;
+            if (ctx->device->pipeline_fwht_signed_quantize_q8_1 != nullptr &&
+                ggml_vk_find_signed_fwht_srcs(src1, &fwht_x, &fwht_signs) &&
+                y_ne % 1024 == 0) {
+                ggml_vk_fwht_signed_quantize_q8_1(ctx, subctx, fwht_x, fwht_signs, ggml_vk_subbuffer(ctx, d_Y, 0), y_ne);
+            } else {
+                ggml_vk_quantize_q8_1(ctx, subctx, ggml_vk_subbuffer(ctx, d_Qy, qy_buf_offset), ggml_vk_subbuffer(ctx, d_Y, 0), y_ne);
+            }
             ctx->prealloc_y_last_pipeline_used = to_q8_1.get();
             ctx->prealloc_y_last_tensor_used = src1;
             ctx->prealloc_y_last_decode_vector_staging = false;
@@ -9847,7 +9931,15 @@ static void ggml_vk_mul_mat_vec_q_f16(ggml_backend_vk_context * ctx, vk_context&
             if (ctx->prealloc_y_need_sync) {
                 ggml_vk_sync_buffers(ctx, subctx);
             }
-            ggml_vk_quantize_q8_1(ctx, subctx, d_Qy, d_Y, y_ne);
+            const ggml_tensor * fwht_x = nullptr;
+            const ggml_tensor * fwht_signs = nullptr;
+            if (ctx->device->pipeline_fwht_signed_quantize_q8_1 != nullptr &&
+                ggml_vk_find_signed_fwht_srcs(src1, &fwht_x, &fwht_signs) &&
+                y_ne % 1024 == 0) {
+                ggml_vk_fwht_signed_quantize_q8_1(ctx, subctx, fwht_x, fwht_signs, d_Y, y_ne);
+            } else {
+                ggml_vk_quantize_q8_1(ctx, subctx, d_Qy, d_Y, y_ne);
+            }
             ctx->prealloc_y_last_pipeline_used = to_q8_1.get();
             ctx->prealloc_y_last_tensor_used = src1;
             ctx->prealloc_y_last_decode_vector_staging = false;
