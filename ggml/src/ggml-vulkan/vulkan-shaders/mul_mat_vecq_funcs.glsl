@@ -4,13 +4,32 @@
 
 #include "types.glsl"
 
+
+// Planar split: the number of 128-element blocks of the whole tensor.
+//
+// The host fills the stride_a slot of the push constant block with it. No
+// other shader of this family reads that slot.
+#if defined(DATA_A_PQ2_0)
+// Planar split: read the fp16 scale of block `blk` out of the scale run.
+float pq2_0_scale(const uint blk, const uint nblocks) {
+    const uint word = data_a[pq2_0_scale_dword(blk, nblocks)];
+    const vec2 pair = unpackHalf2x16(word);
+    return (blk & 1u) == 0u ? pair.x : pair.y;
+}
+#endif
+
+uint pq2_0_nblocks() {
+    return p.stride_a;
+}
+
 #if defined(DATA_A_Q2_0)
 FLOAT_TYPE get_dm(uint ib) {
     return FLOAT_TYPE(data_a[ib / 2].d);
 }
 #elif defined(DATA_A_PQ2_0)
+// Planar split: the scale of block (ib/4) lives in the scale run.
 FLOAT_TYPE get_dm(uint ib) {
-    return FLOAT_TYPE(data_a[ib / 4].d);
+    return FLOAT_TYPE(pq2_0_scale(ib / 4u, pq2_0_nblocks()));
 }
 #elif defined(DATA_A_Q4_0) || defined(DATA_A_Q5_0) || defined(DATA_A_Q8_0) || defined(DATA_A_IQ1_S) || defined(DATA_A_IQ2_XXS) || defined(DATA_A_IQ2_XS) || defined(DATA_A_IQ2_S) || defined(DATA_A_IQ3_XXS) || defined(DATA_A_IQ3_S) || defined(DATA_A_IQ4_XS) || defined(DATA_A_IQ4_NL)
 FLOAT_TYPE get_dm(uint ib) {
@@ -68,9 +87,15 @@ uint unpack_pq2_0(uint bits) {
 }
 
 i32vec4 repack4(uint ib, uint iqs) {
-    const uint qs_idx = (ib & 3u) * 4u + iqs * 2u;
-    const uint bits = pack32(u16vec2(data_a_packed16[ib / 4].qs[qs_idx],
-                                     data_a_packed16[ib / 4].qs[qs_idx + 1]));
+    // Planar split: the qs of block (ib/4) sits in the qs run.
+    //
+    // The 32-element sub-block `ib & 3` starts 8 bytes into the block and `iqs`
+    // counts 16 weights, which is 4 bytes, so the byte offset inside the block is
+    // (ib & 3) * 8 + iqs * 4.
+    const uint blk     = ib / 4u;
+    const uint byte0   = (ib & 3u) * 8u + iqs * 4u;
+    const uint dword   = blk * PQ2_0_PLANAR_QS_DWORDS_PER_BLOCK + byte0 / 4u;
+    const uint bits    = data_a[dword];
     return i32vec4(unpack_pq2_0(bits), unpack_pq2_0(bits >> 8u),
                    unpack_pq2_0(bits >> 16u), unpack_pq2_0(bits >> 24u));
 }

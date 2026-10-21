@@ -13,6 +13,10 @@
 
 #include "mul_mat_vec_iface.glsl"
 
+// Marks the mul_mat_vec push constant layout for the shared dequant_funcs.glsl,
+// which is also included under the generic heads.
+#define MUL_MAT_VEC_PUSH_CONSTANTS 1
+
 layout (push_constant) uniform parameter
 {
     uint ncols;

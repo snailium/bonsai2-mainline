@@ -249,12 +249,42 @@ struct block_pq2_0_packed16
     uint16_t qs[QUANT_K_PQ2_0 / 8];
 };
 
+
+// PQ2_0 planar split addressing.
+//
+// A PQ2_0 tensor is stored as
+//
+//     [ qs run: nblocks * 32 bytes ][ scale run: nblocks * 2 bytes ]
+//
+// with nblocks the number of 128-element blocks of the whole tensor. The qs run
+// starts at offset 0 and is 32-byte aligned; the scale run starts at
+// nblocks * 32, which is 4-byte aligned. The block order is unchanged, so a
+// block index still means the same thing.
+//
+// A block index b maps to
+//
+//   qs    = b * 32
+//   scale = nblocks * 32 + b * 2      (fp16, two scales per dword, lane b & 1)
+//
+// The helpers below take the block index and the block count of the tensor. The
+// qs byte accessor needs the buffer view of A, which is declared after
+// types.glsl is included, so it lives next to each reader instead.
+#define PQ2_0_PLANAR_QS_DWORDS_PER_BLOCK 8u
+
+// dword index of the scale pair that holds the block `blk`
+uint pq2_0_scale_dword(const uint blk, const uint nblocks) {
+    // The scale run starts at byte nblocks * 32, which is dword nblocks * 8.
+    // Two scales share one dword, so the block contributes blk / 2 to the index.
+    return nblocks * 8u + blk / 2u;
+}
+
 #if defined(DATA_A_PQ2_0)
 #define QUANT_K QUANT_K_PQ2_0
 #define QUANT_R QUANT_R_PQ2_0
 #define QUANT_AUXF 1
-#define A_TYPE block_pq2_0
-#define A_TYPE_PACKED16 block_pq2_0_packed16
+// The planar split stores the tensor as a flat run of 32-bit words, so the A
+// view is a plain uint array.
+#define A_TYPE uint
 #endif
 
 #define QUANT_K_Q2_0 64

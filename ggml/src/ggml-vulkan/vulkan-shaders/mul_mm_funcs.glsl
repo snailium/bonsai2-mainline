@@ -1,3 +1,25 @@
+// Planar split: the number of 128-element blocks of the whole tensor.
+//
+// The host fills the pq2_0_nblocks slot of the push constant block with it. No
+// other shader of this family reads that slot.
+#if defined(DATA_A_PQ2_0)
+// Planar split: read the fp16 scale of block `blk` out of the scale run.
+float pq2_0_scale(const uint blk, const uint nblocks) {
+    const uint word = data_a[pq2_0_scale_dword(blk, nblocks)];
+    const vec2 pair = unpackHalf2x16(word);
+    return (blk & 1u) == 0u ? pair.x : pair.y;
+}
+#endif
+
+uint pq2_0_nblocks() {
+#if defined(MUL_MAT_ID)
+    // The expert path is not used for PQ2_0, so the count is irrelevant here.
+    return (p.K / 128u) * p.M;
+#else
+    return p.pq2_0_nblocks;
+#endif
+}
+
 // k_pair is the K coordinate measured in FLOAT_TYPEV2 elements.
 uint a_shmem_index(uint m, uint k_pair) {
     if (APPLY_SLM_A_RESHAPE) {
@@ -196,11 +218,17 @@ void load_a_to_shmem(const uint pos_a, const uint row, const uint col, const uin
 #elif defined(DATA_A_PQ2_0)
             const uint idx = pos_a + col * p.stride_a / LOAD_VEC_A + row;
 
+            // LOAD_VEC_A is 4 for PQ2_0, so idx counts vectors of 4 weights and
+            // `ib` is already the 128-element block index. `iqs` is the byte index
+            // inside the block, one byte per four weights.
             const uint ib = idx / 32;
             const uint iqs = idx & 0x1fu;
 
-            const FLOAT_TYPE d = FLOAT_TYPE(data_a[ib].d);
-            const uint bits = uint(data_a[ib].qs[iqs]);
+            // Planar split: the qs of the block sits in the qs run and the scale in
+            // the scale run.
+            const uint dword    = ib * PQ2_0_PLANAR_QS_DWORDS_PER_BLOCK + iqs / 4u;
+            const FLOAT_TYPE d  = FLOAT_TYPE(pq2_0_scale(ib, pq2_0_nblocks()));
+            const uint bits     = (data_a[dword] >> ((iqs & 3u) * 8u)) & 0xffu;
 
             const uint k_pair = row * LOAD_VEC_A / 2;
             store_a(col, k_pair,     d * (FLOAT_TYPEV2(bits & 3u, (bits >> 2u) & 3u) - FLOAT_TYPEV2(1.0f)));

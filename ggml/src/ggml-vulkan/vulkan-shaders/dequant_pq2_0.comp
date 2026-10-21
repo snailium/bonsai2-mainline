@@ -4,8 +4,28 @@
 
 layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
 
-layout (binding = 0) readonly buffer A {block_pq2_0 data_a[];};
+// Planar split: the tensor is a flat run of 32-bit words, so the A view is a
+// uint array. A second block for the same binding with a different stride would
+// make the descriptor set illegal at run time.
+layout (binding = 0) readonly buffer A {uint data_a[];};
 layout (binding = 1) writeonly buffer D {D_TYPE data_b[];};
+
+
+// Planar split: fetch one byte of the qs run. Each byte holds four 2-bit weights.
+uint pq2_0_qs_byte(const uint blk, const uint byte_in_blk) {
+    const uint dword = blk * PQ2_0_PLANAR_QS_DWORDS_PER_BLOCK + (byte_in_blk >> 2u);
+    return (data_a[dword] >> ((byte_in_blk & 3u) * 8u)) & 0xffu;
+}
+
+#if defined(DATA_A_PQ2_0)
+// Planar split: read the fp16 scale of block `blk` out of the scale run.
+float pq2_0_scale(const uint blk, const uint nblocks) {
+    const uint word = data_a[pq2_0_scale_dword(blk, nblocks)];
+    const vec2 pair = unpackHalf2x16(word);
+    return (blk & 1u) == 0u ? pair.x : pair.y;
+}
+#endif
+
 
 // 64 invocations cover 256 elements = two 128-weight blocks, 4 elements (one byte) each.
 void main() {
@@ -20,8 +40,11 @@ void main() {
     }
 
     const uint b_idx = 256*i + QUANT_K_PQ2_0*ir + 4*il;
-    const uint bits = uint(data_a[ib].qs[il]);
-    const float d = float(data_a[ib].d);
+    // Planar split: the qs of the block sits in the qs run and the scale in the
+    // scale run. The element count of the tensor is in the push constants, so
+    // the number of blocks of the whole tensor follows from it.
+    const uint bits = pq2_0_qs_byte(ib, il);
+    const float d = pq2_0_scale(ib, p.nel / QUANT_K_PQ2_0);
 
     data_b[b_idx    ] = D_TYPE(d * (float(bits & 3u) - 1.0f));
     data_b[b_idx + 1] = D_TYPE(d * (float((bits >> 2u) & 3u) - 1.0f));

@@ -155,6 +155,9 @@ layout (push_constant) uniform parameter
     uint ne12;
     uint broadcast2;
     uint broadcast3;
+    // Number of 128-element blocks of the whole src0 tensor, for the PQ2_0
+    // planar split. No other shader reads this slot.
+    uint pq2_0_nblocks;
 #endif
 } p;
 

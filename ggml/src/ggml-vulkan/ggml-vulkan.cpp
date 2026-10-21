@@ -1304,7 +1304,9 @@ struct vk_mat_mat_push_constants {
     uint32_t base_work_group_z; uint32_t num_batches;
     uint32_t k_split;
     uint32_t ne02; uint32_t ne12; uint32_t broadcast2; uint32_t broadcast3;
-    uint32_t padded_N;
+    // Number of 128-element blocks of the whole src0 tensor, for the PQ2_0
+    // planar split. No other shader reads this slot.
+    uint32_t pq2_0_nblocks;
 };
 
 #define MAT_VEC_FUSION_FLAGS_BIAS0 0x1
@@ -2456,6 +2458,12 @@ struct ggml_backend_vk_context {
     std::vector<int> query_node_idx;
     int32_t num_queries {};
     int32_t query_idx {};
+
+    // PQ2_0 planar split: the asynchronous upload path collects the chunks of a
+    // tensor here, because the planar layout cannot be written piecewise.
+    std::mutex pq2_0_mutex;
+    ggml_tensor * pq2_0_upload_tensor = nullptr;
+    std::vector<uint8_t> pq2_0_upload_data;
 };
 
 static void * const vk_ptr_base = (void *)(uintptr_t) 0x1000;  // NOLINT
@@ -9005,8 +9013,8 @@ static void ggml_vk_matmul(
         uint32_t m, uint32_t n, uint32_t k, uint32_t stride_a, uint32_t stride_b, uint32_t stride_d,
         uint32_t batch_stride_a, uint32_t batch_stride_b, uint32_t batch_stride_d,
         uint32_t split_k, uint32_t batch, uint32_t ne02, uint32_t ne12, uint32_t broadcast2, uint32_t broadcast3,
-        uint32_t padded_n) {
-        VK_LOG_DEBUG("ggml_vk_matmul(a: (" << a.buffer->buffer << ", " << a.offset << ", " << a.size << "), b: (" << b.buffer->buffer << ", " << b.offset << ", " << b.size << "), d: (" << d.buffer->buffer << ", " << d.offset << ", " << d.size << "), split_k: (" << (split_k_buffer.buffer != nullptr ? split_k_buffer.buffer->buffer : VK_NULL_HANDLE) << ", " << split_k_buffer.offset << ", " << split_k_buffer.size << "), m: " << m << ", n: " << n << ", k: " << k << ", stride_a: " << stride_a << ", stride_b: " << stride_b << ", stride_d: " << stride_d << ", batch_stride_a: " << batch_stride_a << ", batch_stride_b: " << batch_stride_b << ", batch_stride_d: " << batch_stride_d << ", split_k: " << split_k << ", batch: " << batch << ", ne02: " << ne02 << ", ne12: " << ne12 << ", broadcast2: " << broadcast2 << ", broadcast3: " << broadcast3 << ", padded_n: " << padded_n << ")");
+        uint32_t pq2_0_nblocks) {
+        VK_LOG_DEBUG("ggml_vk_matmul(a: (" << a.buffer->buffer << ", " << a.offset << ", " << a.size << "), b: (" << b.buffer->buffer << ", " << b.offset << ", " << b.size << "), d: (" << d.buffer->buffer << ", " << d.offset << ", " << d.size << "), split_k: (" << (split_k_buffer.buffer != nullptr ? split_k_buffer.buffer->buffer : VK_NULL_HANDLE) << ", " << split_k_buffer.offset << ", " << split_k_buffer.size << "), m: " << m << ", n: " << n << ", k: " << k << ", stride_a: " << stride_a << ", stride_b: " << stride_b << ", stride_d: " << stride_d << ", batch_stride_a: " << batch_stride_a << ", batch_stride_b: " << batch_stride_b << ", batch_stride_d: " << batch_stride_d << ", split_k: " << split_k << ", batch: " << batch << ", ne02: " << ne02 << ", ne12: " << ne12 << ", broadcast2: " << broadcast2 << ", broadcast3: " << broadcast3 << ", pq2_0_nblocks: " << pq2_0_nblocks << ")");
     if (split_k == 1) {
         ggml_pipeline_request_descriptor_sets(ctx, pipeline, CEIL_DIV(batch, ctx->device->properties.limits.maxComputeWorkGroupCount[2]));
 
@@ -9014,7 +9022,7 @@ static void ggml_vk_matmul(
         while (base_work_group_z < batch) {
             uint32_t groups_z = std::min(batch - base_work_group_z, ctx->device->properties.limits.maxComputeWorkGroupCount[2]);
 
-            const vk_mat_mat_push_constants pc = { m, n, k, stride_a, stride_b, stride_d, batch_stride_a, batch_stride_b, batch_stride_d, base_work_group_z, batch, k, ne02, ne12, broadcast2, broadcast3, padded_n };
+            const vk_mat_mat_push_constants pc = { m, n, k, stride_a, stride_b, stride_d, batch_stride_a, batch_stride_b, batch_stride_d, base_work_group_z, batch, k, ne02, ne12, broadcast2, broadcast3, pq2_0_nblocks };
             ggml_vk_dispatch_pipeline(ctx, subctx, pipeline, { a, b, d }, pc, { m, n, groups_z });
             base_work_group_z += groups_z;
         }
@@ -9037,7 +9045,7 @@ static void ggml_vk_matmul(
     while (base_work_group_z < batch) {
         uint32_t groups_z = std::min(batch - base_work_group_z, ctx->device->properties.limits.maxComputeWorkGroupCount[2]);
 
-        const vk_mat_mat_push_constants pc1 = { m, n, k, stride_a, stride_b, stride_d, batch_stride_a, batch_stride_b, batch_stride_d, base_work_group_z, batch, k_split, ne02, ne12, broadcast2, broadcast3, padded_n };
+        const vk_mat_mat_push_constants pc1 = { m, n, k, stride_a, stride_b, stride_d, batch_stride_a, batch_stride_b, batch_stride_d, base_work_group_z, batch, k_split, ne02, ne12, broadcast2, broadcast3, pq2_0_nblocks };
         // Make sure enough workgroups get assigned for split k to work
         ggml_vk_dispatch_pipeline(ctx, subctx, pipeline, { a, b, split_k_buffer }, pc1, { (CEIL_DIV(m, pipeline->wg_denoms[0]) * pipeline->wg_denoms[0]) * split_k, n, groups_z });
         base_work_group_z += groups_z;
@@ -9671,6 +9679,13 @@ static void ggml_vk_mul_mat_q_f16(ggml_backend_vk_context * ctx, vk_context& sub
         stride_batch_y = src1->nb[0] / ggml_type_size(src1->type);
     }
 
+    // PQ2_0 planar split: the reader of the matmul path needs the number of
+    // 128-element blocks of the whole src0 tensor, because the scale run of the
+    // layout sits behind the whole qs run.
+    const uint32_t pq2_0_nblocks = src0->type == GGML_TYPE_PQ2_0
+        ? (uint32_t) ((ne00 / 128) * ne01 * ne02 * ne03)
+        : 0;
+
     // compute
     ggml_vk_matmul(
         ctx, subctx, pipeline,
@@ -9678,7 +9693,7 @@ static void ggml_vk_mul_mat_q_f16(ggml_backend_vk_context * ctx, vk_context& sub
         ggml_vk_subbuffer(ctx, d_D, d_buf_offset), { ctx->prealloc_split_k, 0, d_sz * split_k },
         ne01, ne11, ne10,
         ne10, ne10, stride_d, stride_batch_x, stride_batch_y, stride_batch_d,
-        split_k, ne12*ne13, ne02, ne12, r2, r3, padded_n
+        split_k, ne12*ne13, ne02, ne12, r2, r3, pq2_0_nblocks
     );  // NOLINT
 
     if (x_non_contig || qx_needs_dequant) {
@@ -10002,8 +10017,16 @@ static void ggml_vk_mul_mat_vec_q_f16(ggml_backend_vk_context * ctx, vk_context&
     while (base_work_group_y < ne12 * ne13) {
 
         uint32_t groups_y = std::min((uint32_t)(ne12 * ne13) - base_work_group_y, ctx->device->properties.limits.maxComputeWorkGroupCount[1]);
+        // PQ2_0 planar split: the readers need the number of 128-element blocks of
+        // the whole tensor, because the scale run of the layout sits behind the
+        // whole qs run. The stride_a slot is not read by any shader of this
+        // family, so it carries the count.
+        const uint32_t pq2_0_nblocks = src0->type == GGML_TYPE_PQ2_0
+            ? (uint32_t) ((ne00 / 128) * ne01 * ne02 * ne03)
+            : 0;
+
         const vk_mat_vec_push_constants pc = {
-            (uint32_t)ne00, (uint32_t)ne10, (uint32_t)ne10, (uint32_t)ne01,
+            (uint32_t)ne00, pq2_0_nblocks, (uint32_t)ne10, (uint32_t)ne01,
             stride_batch_x, stride_batch_y, stride_batch_d,
             fusion_flags, base_work_group_y,
             (uint32_t)ne02, (uint32_t)ne12, (uint32_t)r2, (uint32_t)r3,
@@ -14832,7 +14855,7 @@ static void ggml_vk_test_matmul(ggml_backend_vk_context * ctx, size_t m, size_t 
             ctx, subctx, p, ggml_vk_subbuffer(ctx, d_X), ggml_vk_subbuffer(ctx, d_Y), ggml_vk_subbuffer(ctx, d_D), ggml_vk_subbuffer(ctx, ctx->prealloc_split_k),
             m, n, k,
             k, k, m, k*m, k*n, m*n,
-            split_k, batch, batch, batch, 1, 1, n
+            split_k, batch, batch, batch, 1, 1, 0
         );
     }
     ggml_vk_ctx_end(subctx);
@@ -15309,7 +15332,7 @@ static void ggml_vk_test_dequant_matmul(ggml_backend_vk_context * ctx, size_t m,
                 ctx, subctx, p, { qx_buf, 0, qx_sz }, { qy_buf, 0, qy_sz }, { d_buf, 0, d_sz }, { ctx->prealloc_split_k, 0, ctx->prealloc_size_split_k },
                 m, n, k,
                 k, k, m, k*m, k*n, m*n,
-                split_k, batch, batch, batch, 1, 1, n
+                split_k, batch, batch, batch, 1, 1, 0
             );
         }
     } else {
@@ -15318,7 +15341,7 @@ static void ggml_vk_test_dequant_matmul(ggml_backend_vk_context * ctx, size_t m,
                 ctx, subctx, p, { qx_buf, 0, qx_sz }, { y_buf, 0, y_sz }, { d_buf, 0, d_sz }, { ctx->prealloc_split_k, 0, ctx->prealloc_size_split_k },
                 m, n, k,
                 k, k, m, k*m, k*n, m*n,
-                split_k, batch, batch, batch, 1, 1, n
+                split_k, batch, batch, batch, 1, 1, 0
             );
         }
     }
@@ -16306,12 +16329,178 @@ static void ggml_backend_vk_buffer_memset_tensor(ggml_backend_buffer_t buffer, g
     ggml_vk_buffer_memset(buf, vk_tensor_offset(tensor) + tensor->view_offs + offset, val32, size);
 }
 
+
+// PQ2_0 planar split support.
+//
+// A PQ2_0 block is 128 elements stored as {fp16 d; uint8 qs[32]} = 34 bytes.
+// Because 34 is not a multiple of 4, the qs payload of every block starts at an
+// address that is 2 (mod 4), which forces every reader into 16-bit loads and
+// makes the qs run never properly aligned.
+//
+// The planar layout reorders the bytes of the whole tensor without changing its
+// size:
+//
+//     [ qs run: nblocks * 32 bytes ][ scale run: nblocks * 2 bytes ]
+//
+// with nblocks = (ne[0] / 128) * ne[1] * ne[2] * ne[3] the number of
+// 128-element blocks of the whole tensor. The block order is unchanged, so a
+// block index still means the same thing; only the byte offset of a block moves.
+//
+// The layout is switched as a unit: this writer and all the readers in the
+// shaders use the same predicate, so the two halves cannot disagree.
+static bool ggml_vk_pq2_0_planar_enabled() {
+    static const bool enabled = []() {
+        const char * e = getenv("GGML_VK_PQ2_0_PLANAR");
+        if (e != nullptr && atoi(e) == 0) {
+            // The planar layout is compiled into the shaders, so it cannot be
+            // switched off at runtime: the host and the shaders would disagree
+            // and the model would read garbage. The setting is reported and
+            // ignored rather than obeyed.
+            fprintf(stderr, "ggml_vulkan: GGML_VK_PQ2_0_PLANAR=0 is ignored, "
+                            "the PQ2_0 shaders are compiled for the planar layout\n");
+        }
+        return true;
+    }();
+    return enabled;
+}
+
+// Geometry of a PQ2_0 tensor in the planar layout, or false if the tensor cannot
+// be stored that way.
+struct ggml_vk_pq2_0_layout {
+    size_t blocks_per_row;   // 128-element blocks in one row
+    size_t blocks_per_batch; // 128-element blocks in one batch
+    size_t nblocks;          // 128-element blocks in the whole tensor
+    size_t qs_bytes;         // bytes of the qs run
+};
+
+static bool ggml_vk_pq2_0_get_layout(const ggml_tensor * tensor, ggml_vk_pq2_0_layout & out) {
+    if (tensor->type != GGML_TYPE_PQ2_0) {
+        return false;
+    }
+    if (tensor->ne[0] % 128 != 0) {
+        return false;
+    }
+    if (tensor->nb[0] != ggml_type_size(GGML_TYPE_PQ2_0)) {
+        return false;
+    }
+
+    const size_t blocks_per_row   = (size_t) (tensor->ne[0] / 128);
+    const size_t blocks_per_batch = blocks_per_row * (size_t) tensor->ne[1];
+    const size_t nblocks          = blocks_per_batch * (size_t) tensor->ne[2] * (size_t) tensor->ne[3];
+
+    // The tensor has to be a contiguous run of 34-byte blocks, so that the block
+    // order of the planar layout is the block order of the tensor. This holds for
+    // one, two, three and four dimensions alike.
+    if (tensor->nb[1] != blocks_per_row * 34) {
+        return false;
+    }
+    if (tensor->nb[2] != blocks_per_batch * 34) {
+        return false;
+    }
+    if (tensor->nb[3] != blocks_per_batch * (size_t) tensor->ne[2] * 34) {
+        return false;
+    }
+
+    out.blocks_per_row   = blocks_per_row;
+    out.blocks_per_batch = blocks_per_batch;
+    out.nblocks          = nblocks;
+    out.qs_bytes         = nblocks * 32;
+    return true;
+}
+
+// Rewrite a run of blocks from AoS into the planar layout.
+//
+//   in  : n * 34 bytes ({ d: 2 bytes, qs: 32 bytes } per block)
+//   qs  : n * 32 bytes of qs payload
+//   sc  : n * 2 bytes of fp16 scales
+static void ggml_vk_pq2_0_planarize(const uint8_t * in, uint8_t * qs, uint8_t * sc, size_t n) {
+    for (size_t i = 0; i < n; ++i) {
+        const uint8_t * block = in + i * 34;
+        sc[2*i + 0] = block[0];
+        sc[2*i + 1] = block[1];
+        memcpy(qs + i * 32, block + 2, 32);
+    }
+}
+
+// Undo the planar split: rebuild the AoS form of a run of blocks.
+//
+//   qs : n * 32 bytes of qs payload
+//   sc : n * 2 bytes of fp16 scales
+//   out: n * 34 bytes, { d: 2 bytes, qs: 32 bytes } per block
+static void ggml_vk_pq2_0_deplanarize(const uint8_t * qs, const uint8_t * sc, uint8_t * out, size_t n) {
+    for (size_t i = 0; i < n; ++i) {
+        uint8_t * block = out + i * 34;
+        block[0] = sc[2*i + 0];
+        block[1] = sc[2*i + 1];
+        memcpy(block + 2, qs + i * 32, 32);
+    }
+}
+
+// Convert a PQ2_0 tensor from the AoS form into the planar form in place.
+//
+// The planar layout is
+//
+//     [ qs run: nblocks * 32 bytes ][ scale run: nblocks * 2 bytes ]
+//
+// The scale bytes are read out first, because the qs run would overwrite the
+// headers of the first blocks, and they are written back at the end, because
+// the scale run overlaps the payloads of the last blocks.
+//
+//   data   : nblocks * 34 bytes, the AoS form
+//   scales : scratch space for nblocks * 2 bytes
+static void ggml_vk_pq2_0_planarize_inplace(uint8_t * data, size_t nblocks, std::vector<uint8_t> & scales) {
+    scales.resize(nblocks * 2);
+    for (size_t b = 0; b < nblocks; ++b) {
+        scales[2*b + 0] = data[b*34 + 0];
+        scales[2*b + 1] = data[b*34 + 1];
+    }
+    for (size_t b = 0; b < nblocks; ++b) {
+        memmove(data + b*32, data + b*34 + 2, 32);
+    }
+    memcpy(data + nblocks*32, scales.data(), nblocks*2);
+}
+
 static void ggml_backend_vk_buffer_set_tensor(ggml_backend_buffer_t buffer, ggml_tensor * tensor, const void * data, size_t offset, size_t size) {
     VK_LOG_DEBUG("ggml_backend_vk_buffer_set_tensor(" << buffer << ", " << tensor << ", " << data << ", " << offset << ", " << size << ")");
     ggml_backend_vk_buffer_context * buf_ctx = (ggml_backend_vk_buffer_context *)buffer->context;
     vk_buffer buf = buf_ctx->dev_buffer;
 
     if (size == 0) {
+        return;
+    }
+
+    ggml_vk_pq2_0_layout lay;
+    if (ggml_vk_pq2_0_planar_enabled() && ggml_vk_pq2_0_get_layout(tensor, lay)) {
+        // The tensor is stored in the planar form, so the AoS bytes have to be
+        // converted. A write covers whole blocks, and the two runs of the layout
+        // are not adjacent, so they are written separately.
+        GGML_ASSERT(offset % 34 == 0);
+        GGML_ASSERT(size % 34 == 0);
+
+        const size_t first_block = offset / 34;
+        const size_t n_blocks   = size / 34;
+
+        std::vector<uint8_t> qs(n_blocks * 32);
+        std::vector<uint8_t> sc(n_blocks * 2);
+        ggml_vk_pq2_0_planarize((const uint8_t *) data, qs.data(), sc.data(), n_blocks);
+
+        // The conversion has to reproduce the original blocks exactly, so it is
+        // checked here. The check is cheap next to the upload and it turns a
+        // silent mis-indexing into an immediate abort.
+        {
+            const uint8_t * src = (const uint8_t *) data;
+            for (size_t i = 0; i < n_blocks; ++i) {
+                if (memcmp(qs.data() + i * 32, src + i * 34 + 2, 32) != 0 ||
+                    sc[2*i + 0] != src[i * 34 + 0] || sc[2*i + 1] != src[i * 34 + 1]) {
+                    fprintf(stderr, "PQ2_0_PLANAR SELFCHECK FAILED at block %zu\n", i);
+                    abort();
+                }
+            }
+        }
+
+        const size_t base = vk_tensor_offset(tensor) + tensor->view_offs;
+        ggml_vk_buffer_write(buf, base + first_block * 32, qs.data(), qs.size());
+        ggml_vk_buffer_write(buf, base + lay.qs_bytes + first_block * 2, sc.data(), sc.size());
         return;
     }
 
@@ -16342,7 +16531,31 @@ static void ggml_backend_vk_buffer_get_tensor(ggml_backend_buffer_t buffer, cons
 
     vk_buffer buf = buf_ctx->dev_buffer;
 
-    ggml_vk_buffer_read(buf, vk_tensor_offset(tensor) + tensor->view_offs + offset, data, size);
+    const size_t base = vk_tensor_offset(tensor) + tensor->view_offs;
+
+    ggml_vk_pq2_0_layout lay;
+    if (ggml_vk_pq2_0_planar_enabled() && ggml_vk_pq2_0_get_layout(tensor, lay)) {
+        // The planar bytes are an internal representation of the tensor, so they
+        // have to be turned back into the AoS form on the way out.
+        //
+        // A read covers whole blocks, so the two runs can be fetched separately.
+        GGML_ASSERT(offset % 34 == 0);
+        GGML_ASSERT(size % 34 == 0);
+
+        const size_t first_block = offset / 34;
+        const size_t n_blocks   = size / 34;
+
+        std::vector<uint8_t> qs(n_blocks * 32);
+        std::vector<uint8_t> sc(n_blocks * 2);
+
+        ggml_vk_buffer_read(buf, base + first_block * 32, qs.data(), qs.size());
+        ggml_vk_buffer_read(buf, base + lay.qs_bytes + first_block * 2, sc.data(), sc.size());
+
+        ggml_vk_pq2_0_deplanarize(qs.data(), sc.data(), (uint8_t *) data, n_blocks);
+        return;
+    }
+
+    ggml_vk_buffer_read(buf, base + offset, data, size);
 }
 
 static void ggml_backend_vk_buffer_get_tensor_2d(ggml_backend_buffer_t buffer, const ggml_tensor * tensor, void * data, size_t offset,
@@ -16371,6 +16584,27 @@ static bool ggml_backend_vk_buffer_cpy_tensor(ggml_backend_buffer_t buffer, cons
 
         vk_buffer src_buf = src_buf_ctx->dev_buffer;
         vk_buffer dst_buf = dst_buf_ctx->dev_buffer;
+
+        // A copy from a Vulkan buffer to a non-Vulkan buffer hands the bytes to
+        // the destination backend, which expects the tensor form of the data.
+        // For PQ2_0 that is the AoS form, so the planar bytes have to be
+        // converted on the way out.
+        {
+            ggml_vk_pq2_0_layout lay;
+            if (ggml_vk_pq2_0_planar_enabled() && ggml_vk_pq2_0_get_layout(src, lay) &&
+                !ggml_backend_buffer_is_vk(dst->buffer)) {
+                std::vector<uint8_t> qs(lay.nblocks * 32);
+                std::vector<uint8_t> sc(lay.nblocks * 2);
+                std::vector<uint8_t> aos(lay.nblocks * 34);
+
+                ggml_vk_buffer_read(src_buf, vk_tensor_offset(src) + src->view_offs, qs.data(), qs.size());
+                ggml_vk_buffer_read(src_buf, vk_tensor_offset(src) + src->view_offs + lay.qs_bytes, sc.data(), sc.size());
+                ggml_vk_pq2_0_deplanarize(qs.data(), sc.data(), aos.data(), lay.nblocks);
+
+                ggml_vk_buffer_write(dst_buf, vk_tensor_offset(dst) + dst->view_offs, aos.data(), aos.size());
+                return true;
+            }
+        }
 
         ggml_vk_buffer_copy(dst_buf, vk_tensor_offset(dst) + dst->view_offs, src_buf, vk_tensor_offset(src) + src->view_offs, ggml_nbytes(src));
 
@@ -16547,8 +16781,8 @@ static ggml_backend_buffer_type_t ggml_backend_vk_get_default_buffer_type(ggml_b
     return &ctx->device->buffer_type;
 }
 
-static void ggml_backend_vk_set_tensor_2d_async(ggml_backend_t backend, ggml_tensor * tensor, const void * data, size_t offset,
-                                                size_t size, size_t n_copies, size_t stride_tensor, size_t stride_data) {
+static void ggml_backend_vk_set_tensor_2d_async_raw(ggml_backend_t backend, ggml_tensor * tensor, const void * data, size_t offset,
+                                                     size_t size, size_t n_copies, size_t stride_tensor, size_t stride_data) {
     VK_LOG_DEBUG("ggml_backend_vk_set_tensor_2d_async(" << size << ", " << n_copies << ")");
     ggml_backend_vk_context * ctx = (ggml_backend_vk_context *)backend->context;
     GGML_ASSERT((tensor->buffer->buft == ggml_backend_vk_get_default_buffer_type(backend) || tensor->buffer->buft == ggml_backend_vk_host_buffer_type()) && "unsupported buffer type");
@@ -16603,6 +16837,86 @@ static void ggml_backend_vk_set_tensor_2d_async(ggml_backend_t backend, ggml_ten
         }
         ggml_vk_synchronize(ctx);
     }
+}
+
+
+// Write a PQ2_0 tensor that the asynchronous upload path has collected.
+//
+// The collected bytes are the AoS form of the whole tensor, so they are
+// converted in place and the two runs of the planar layout are written
+// separately. Both writes start at a 4-byte aligned address, because the qs run
+// is 32 bytes per block and the scale run starts behind it.
+static void ggml_backend_vk_pq2_0_upload_write(ggml_backend_vk_context * ctx, ggml_tensor * tensor) {
+    ggml_vk_pq2_0_layout lay;
+    GGML_ASSERT(ggml_vk_pq2_0_get_layout(tensor, lay));
+
+    std::vector<uint8_t> scales;
+    ggml_vk_pq2_0_planarize_inplace(ctx->pq2_0_upload_data.data(), lay.nblocks, scales);
+
+    ggml_backend_vk_buffer_context * buf_ctx = (ggml_backend_vk_buffer_context *)tensor->buffer->context;
+    vk_buffer buf = buf_ctx->dev_buffer;
+    const size_t base = vk_tensor_offset(tensor) + tensor->view_offs;
+
+    ggml_vk_buffer_write(buf, base, ctx->pq2_0_upload_data.data(), lay.qs_bytes);
+    ggml_vk_buffer_write(buf, base + lay.qs_bytes, ctx->pq2_0_upload_data.data() + lay.qs_bytes, lay.nblocks * 2);
+}
+
+
+// PQ2_0 planar split: the tensor is stored in the planar form, so the upload has
+// to convert it.
+//
+// The model loader uploads a tensor in chunks of 64 MiB, and the chunk
+// boundaries do not fall on a block boundary. The planar layout cannot be
+// written piecewise, because the scale run of a block is not adjacent to its qs
+// run: a chunk that ends in the middle of a block would have to write half a
+// block to two places that are far apart. The chunks are therefore collected
+// and the tensor is written when the last one arrives.
+//
+// The raw writer is a separate function, because the other quant types have to
+// go through it unchanged.
+static void ggml_backend_vk_set_tensor_2d_async(ggml_backend_t backend, ggml_tensor * tensor, const void * data, size_t offset,
+                                                size_t size, size_t n_copies, size_t stride_tensor, size_t stride_data) {
+    {
+        ggml_vk_pq2_0_layout lay;
+        if (ggml_vk_pq2_0_planar_enabled() && ggml_vk_pq2_0_get_layout(tensor, lay) &&
+            n_copies == 1 && stride_tensor == size && stride_data == size) {
+
+            ggml_backend_vk_context * ctx = (ggml_backend_vk_context *)backend->context;
+            const size_t nbytes = ggml_nbytes(tensor);
+
+            std::lock_guard<std::mutex> guard(ctx->pq2_0_mutex);
+
+            if (ctx->pq2_0_upload_tensor != tensor) {
+                // A different tensor starts, so the previous one is complete
+                // already or it never will be. Write what is there and start over.
+                if (ctx->pq2_0_upload_tensor != nullptr) {
+                    ggml_backend_vk_pq2_0_upload_write(ctx, ctx->pq2_0_upload_tensor);
+                }
+                ctx->pq2_0_upload_tensor = tensor;
+            }
+
+            // The buffer is kept between tensors, so that the allocator does not
+            // have to map and unmap it for every weight of the model.
+            if (ctx->pq2_0_upload_data.size() < nbytes) {
+                ctx->pq2_0_upload_data.resize(nbytes);
+            }
+
+            GGML_ASSERT(offset + size <= nbytes);
+            memcpy(ctx->pq2_0_upload_data.data() + offset, data, size);
+
+            if (offset + size < nbytes) {
+                // The rest of the tensor follows.
+                return;
+            }
+
+            ggml_backend_vk_pq2_0_upload_write(ctx, tensor);
+            ctx->pq2_0_upload_tensor = nullptr;
+
+            return;
+        }
+    }
+
+    ggml_backend_vk_set_tensor_2d_async_raw(backend, tensor, data, offset, size, n_copies, stride_tensor, stride_data);
 }
 
 static void ggml_backend_vk_set_tensor_async(ggml_backend_t backend, ggml_tensor * tensor, const void * data, size_t offset, size_t size) {

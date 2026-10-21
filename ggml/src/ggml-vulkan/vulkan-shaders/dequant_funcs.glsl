@@ -170,12 +170,44 @@ vec4 dequantize4(uint ib, uint iqs, uint a_offset) {
 #endif
 
 #if defined(DATA_A_PQ2_0)
+// Planar split: read the fp16 scale of block `blk` out of the scale run.
+float pq2_0_scale(const uint blk, const uint nblocks) {
+    const uint word = data_a[pq2_0_scale_dword(blk, nblocks)];
+    const vec2 pair = unpackHalf2x16(word);
+    return (blk & 1u) == 0u ? pair.x : pair.y;
+}
+
+// Planar split: the number of 128-element blocks of the whole tensor.
+//
+// The push constant layout depends on which head pulled this file in:
+//   mul_mat_vec.comp          -> the mat-vec block, the host fills stride_a
+//   get_rows_quant.comp       -> ne00, ne01
+//   copy_from_quant.comp      -> ne00, ne01
+#if defined(MUL_MAT_VEC_PUSH_CONSTANTS)
+uint pq2_0_nblocks() {
+    return p.stride_a;
+}
+#else
+uint pq2_0_nblocks() {
+    return (p.ne00 / 128u) * p.ne01;
+}
+#endif
+
+
+// Planar split: fetch one byte of the qs run. Each byte holds four 2-bit weights.
+uint pq2_0_qs_byte(const uint blk, const uint byte_in_blk) {
+    const uint dword = blk * PQ2_0_PLANAR_QS_DWORDS_PER_BLOCK + (byte_in_blk >> 2u);
+    return (data_a[dword] >> ((byte_in_blk & 3u) * 8u)) & 0xffu;
+}
+
 vec2 dequantize(uint ib, uint iqs, uint a_offset) {
-    const uint bits = uint(data_a[a_offset + ib].qs[iqs / 4u]) >> (2u * (iqs % 4u));
+    // `iqs` is the weight index inside the block, four weights per byte.
+    const uint bits = pq2_0_qs_byte(a_offset + ib, iqs / 4u);
     return vec2(bits & 3u, (bits >> 2u) & 3u) - 1.0f;
 }
 vec4 dequantize4(uint ib, uint iqs, uint a_offset) {
-    const uint bits = uint(data_a[a_offset + ib].qs[iqs / 4u]);
+    // `iqs` is the weight index inside the block, four weights per byte.
+    const uint bits = pq2_0_qs_byte(a_offset + ib, iqs / 4u);
     return vec4(bits & 3u, (bits >> 2u) & 3u, (bits >> 4u) & 3u, bits >> 6u) - 1.0f;
 }
 #endif
@@ -584,7 +616,14 @@ vec2 get_dm(uint ib, uint a_offset) {
 }
 #endif
 
-#if defined(DATA_A_Q2_0) || defined(DATA_A_PQ2_0) || defined(DATA_A_Q4_0) || defined(DATA_A_Q5_0) || defined(DATA_A_Q8_0) || defined(DATA_A_IQ1_S) || defined(DATA_A_IQ2_XXS) || defined(DATA_A_IQ2_XS) || defined(DATA_A_IQ2_S) || defined(DATA_A_IQ3_XXS) || defined(DATA_A_IQ3_S) || defined(DATA_A_IQ4_XS) || defined(DATA_A_IQ4_NL)
+#if defined(DATA_A_PQ2_0)
+// Planar split: the scale of the block lives in the scale run.
+vec2 get_dm(uint ib, uint a_offset) {
+    return vec2(pq2_0_scale(a_offset + ib, pq2_0_nblocks()), 0);
+}
+#endif
+
+#if defined(DATA_A_Q2_0) || defined(DATA_A_Q4_0) || defined(DATA_A_Q5_0) || defined(DATA_A_Q8_0) || defined(DATA_A_IQ1_S) || defined(DATA_A_IQ2_XXS) || defined(DATA_A_IQ2_XS) || defined(DATA_A_IQ2_S) || defined(DATA_A_IQ3_XXS) || defined(DATA_A_IQ3_S) || defined(DATA_A_IQ4_XS) || defined(DATA_A_IQ4_NL)
 vec2 get_dm(uint ib, uint a_offset) {
     return vec2(float(data_a[a_offset + ib].d), 0);
 }
