@@ -445,7 +445,7 @@ static vk_device_architecture get_device_architecture(const vk::PhysicalDevice& 
         if (getenv("ARCHPROBE2")) {
             fprintf(stderr, "ARCHPROBE2: name=%s | wavefrontsPerSimd=%u simdPerCU=%u maxWavesPerCU=%u | "
                     "subg min=%u max=%u | dotMixedAccel=%d dotSignedAccel=%d dotUnsignedAccel=%d | devId=0x%x\n",
-                    props.deviceName,
+                    props.deviceName.data(),
                     (unsigned) shader_core_props_amd.wavefrontsPerSimd,
                     (unsigned) shader_core_props_amd.simdPerComputeUnit,
                     (unsigned) shader_core_props_amd.computeUnitsPerShaderArray,
