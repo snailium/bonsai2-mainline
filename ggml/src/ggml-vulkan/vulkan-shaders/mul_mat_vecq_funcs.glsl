@@ -103,6 +103,29 @@ i32vec4 repack4(uint ib, uint iqs) {
 FLOAT_TYPE mul_q8_1(const int32_t q_sum, const float da, const vec2 dsb, const int32_t sum_divisor) {
     return FLOAT_TYPE(da * (float(q_sum) * dsb.x - dsb.y / float(sum_divisor)));
 }
+
+// PQ2_0 dot product with pre-computed addresses.
+//
+// The caller passes the dword index into the qs run and the dword index into
+// the scale run directly, plus the fp16 lane of the scale.  The generic path
+// instead receives a 32-element sub-block index and rebuilds both addresses
+// from it, which costs more instructions than the dot products themselves.
+FLOAT_TYPE mmvq_dot_product_pq2_0(const uint dword, const uint scale_dword, const uint lane) {
+    int32_t q_sum = 0;
+    const uint bits = data_a[dword];
+    const i32vec4 qs_a = i32vec4(unpack_pq2_0(bits), unpack_pq2_0(bits >> 8u),
+                                 unpack_pq2_0(bits >> 16u), unpack_pq2_0(bits >> 24u));
+    q_sum += dotPacked4x8EXT(qs_a.x, cache_b_qs[0]);
+    q_sum += dotPacked4x8EXT(qs_a.y, cache_b_qs[1]);
+    q_sum += dotPacked4x8EXT(qs_a.z, cache_b_qs[2]);
+    q_sum += dotPacked4x8EXT(qs_a.w, cache_b_qs[3]);
+
+    const vec2 pair = unpackHalf2x16(data_a[scale_dword]);
+    const float da = (lane & 1u) == 0u ? pair.x : pair.y;
+
+    // 16 quants per call => divide sums by 32/16 = 2
+    return mul_q8_1(q_sum, da, cache_b_ds, 2);
+}
 #endif
 
 #if defined(DATA_A_Q4_0)
