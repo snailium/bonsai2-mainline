@@ -2787,7 +2787,12 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
                         std::vector<float>       h_save;
                         h_save.reserve((size_t) n_tokens * n_embd);
                         for (int32_t k = 0; k < n_tokens; ++k) {
-                            const float * row_src = llama_get_embeddings_nextn_ith(ctx_tgt, k);
+                            // the MTP row at position p consumes the target's hidden state of
+                            // position p-1; the first row of the sequence uses the state carried
+                            // over from the previous call (same shift as the row loop above).
+                            const float * row_src = (k == 0)
+                                ? pending_h[seq_id].data()
+                                : llama_get_embeddings_nextn_ith(ctx_tgt, k - 1);
                             h_save.insert(h_save.end(), row_src, row_src + (size_t) n_embd);
                         }
                         if (!flush_deferred(seq_id)) {
@@ -2804,7 +2809,12 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
                         for (int32_t k = 0; k < n_tokens; ++k) { d.pos.push_back(batch.tokens[k].pos[0]); }
                         d.h.clear();
                         for (int32_t k = 0; k < n_tokens; ++k) {
-                            const float * row_src = llama_get_embeddings_nextn_ith(ctx_tgt, k);
+                            // the MTP row at position p consumes the target's hidden state of
+                            // position p-1; the first row of the sequence uses the state carried
+                            // over from the previous call (same shift as the row loop above).
+                            const float * row_src = (k == 0)
+                                ? pending_h[seq_id].data()
+                                : llama_get_embeddings_nextn_ith(ctx_tgt, k - 1);
                             d.h.insert(d.h.end(), row_src, row_src + (size_t) n_embd);
                         }
                     }
@@ -2815,7 +2825,12 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
                     for (int32_t k = 0; k < n_tokens; ++k) { d.pos.push_back(batch.tokens[k].pos[0]); }
                     d.h.clear();
                     for (int32_t k = 0; k < n_tokens; ++k) {
-                        const float * row_src = llama_get_embeddings_nextn_ith(ctx_tgt, k);
+                        // the MTP row at position p consumes the target's hidden state of
+                        // position p-1; the first row of the sequence uses the state carried
+                        // over from the previous call (same shift as the row loop above).
+                        const float * row_src = (k == i_batch_beg[seq_id])
+                            ? pending_h[seq_id].data()
+                            : llama_get_embeddings_nextn_ith(ctx_tgt, k - 1);
                         d.h.insert(d.h.end(), row_src, row_src + (size_t) n_embd);
                     }
                 }
@@ -2837,7 +2852,12 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
                         std::vector<float>       h_save;
                         h_save.reserve((size_t) n_tokens * n_embd);
                         for (int32_t k = 0; k < n_tokens; ++k) {
-                            const float * row_src = llama_get_embeddings_nextn_ith(ctx_tgt, k);
+                            // the MTP row at position p consumes the target's hidden state of
+                            // position p-1; the first row of the sequence uses the state carried
+                            // over from the previous call (same shift as the row loop above).
+                            const float * row_src = (k == i_batch_beg[seq_id])
+                                ? pending_h[seq_id].data()
+                                : llama_get_embeddings_nextn_ith(ctx_tgt, k - 1);
                             h_save.insert(h_save.end(), row_src, row_src + (size_t) n_embd);
                         }
                         if (!flush_deferred(seq_id)) {
@@ -2849,7 +2869,10 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
                         }
                         // rows are re-attached as views; h_save owns the data they point into
                         for (int32_t k = 0; k < n_tokens; ++k) {
-                            batch.set_embd(k, { h_save.data() + (size_t) k * n_embd, 1, (size_t) n_embd });
+                            if (!batch.set_embd_state(k, { h_save.data() + (size_t) k * n_embd, 1, (size_t) n_embd })) {
+                                SPC_ERR("eager catch-up row %d of %d lost its state embedding\n", k, n_tokens);
+                                return false;
+                            }
                         }
                     } else {
                         d.pending = false;
