@@ -2371,6 +2371,10 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
     // The last h-row of one process() call needs the first token of the NEXT
     // call to pair with, so it's stashed here until that next call fires.
     std::vector<std::vector<float>> pending_h;   // [n_seq][n_embd]
+    // Owns the hidden-state rows that the eager catch-up attaches to the batch. The batch keeps
+    // non-owning views into it and the draft decode that reads them runs after the branch ends,
+    // so the rows must not live in a block-local vector.
+    std::vector<float> catchup_h;
 
     std::vector<int32_t> i_batch_beg;
     std::vector<int32_t> i_batch_end;
@@ -2579,15 +2583,24 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
 
         // catch-up rows and the anchor exactly as the loop's first decode, then one placeholder row per later step
         // (its cell receives that step's K/V; token and embd are not read)
+        // ARC-LAB: the chain graph needs BOTH hidden-state channels populated for every row.
+        // src/models/qwen35.cpp asserts ubatch.token && ubatch.embd, and the shared input
+        // (llm_graph_input_embd_h::set_input) asserts ubatch.embd_state and copies n_tokens
+        // rows out of it. Feeding only one of them aborts: first on embd_state, then on embd.
+        // Placeholder rows for j >= 1 are overwritten on device by the chain, so their
+        // content is irrelevant - only the channel has to exist.
         for (int32_t k = 0; k < n_catch; ++k) {
             batch.add( d.tokens[k], d.pos[k], { 0 }, false);
-            batch.set_embd(batch.size() - 1, {d.h.data() + (size_t) k * n_embd, 1, (size_t) n_embd});
+            batch.set_embd      (batch.size() - 1, {d.h.data() + (size_t) k * n_embd, 1, (size_t) n_embd});   // chain graph reads ubatch.embd
+            batch.set_embd_state(batch.size() - 1, {d.h.data() + (size_t) k * n_embd, 1, (size_t) n_embd});   // and ubatch.embd_state
         }
         batch.add( dp.id_last, dp.pos0, { 0 }, true);
-        batch.set_embd(batch.size() - 1, {pending_h[0].data(), 1, (size_t) n_embd});
+        batch.set_embd      (batch.size() - 1, {pending_h[0].data(), 1, (size_t) n_embd});   // chain graph reads ubatch.embd
+        batch.set_embd_state(batch.size() - 1, {pending_h[0].data(), 1, (size_t) n_embd});   // and ubatch.embd_state
         for (int32_t j = 1; j < n_draft; ++j) {
             batch.add( dp.id_last, dp.pos0 + j, { 0 }, false);
-            batch.set_embd(batch.size() - 1, {pending_h[0].data(), 1, (size_t) n_embd});
+            batch.set_embd      (batch.size() - 1, {pending_h[0].data(), 1, (size_t) n_embd});   // chain graph reads ubatch.embd
+            batch.set_embd_state(batch.size() - 1, {pending_h[0].data(), 1, (size_t) n_embd});   // and ubatch.embd_state
         }
 
         g_mtp_dt.lap(g_mtp_dt.batch);
@@ -2849,8 +2862,13 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
                         std::vector<llama_pos>   pos_save;
                         pos_save.reserve(n_tokens);
                         for (int32_t k = 0; k < n_tokens; ++k) { pos_save.push_back(batch.tokens[k].pos[0]); }
-                        std::vector<float>       h_save;
-                        h_save.reserve((size_t) n_tokens * n_embd);
+                        // The state views attached to the batch below point into this buffer and
+                        // are read by the draft decode, which runs after this block has ended. A
+                        // local vector was freed by then, leaving the views dangling: the copy in
+                        // llama_batch_ext_set_embd_state() then read an unmapped page.
+                        catchup_h.clear();
+                        catchup_h.reserve((size_t) n_tokens * n_embd);
+                        std::vector<float> & h_save = catchup_h;
                         for (int32_t k = 0; k < n_tokens; ++k) {
                             // the MTP row at position p consumes the target's hidden state of
                             // position p-1; the first row of the sequence uses the state carried

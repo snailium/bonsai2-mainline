@@ -9234,6 +9234,15 @@ static vk_pipeline ggml_vk_get_cpy_pipeline(ggml_backend_vk_context * ctx, const
     }
 
     if (src->type == to) {
+        // 8-byte types (i64) go through the 4-byte contiguous pipeline with twice the
+        // element count: two 4-byte units are byte-identical to one 8-byte element, and
+        // the contiguous copy is a plain linear copy. Only the contiguous case is
+        // supported - a strided 8-byte copy would need the stride push constants in
+        // 4-byte units, which nothing needs yet.
+        if (!ggml_is_quantized(to) && ggml_type_size(src->type) == 8) {
+            GGML_ASSERT(contig && "8-byte types are only supported for contiguous copies");
+            return ctx->device->pipeline_contig_cpy_f32_f32;
+        }
         // Copy two or four bytes at a time, depending on block size.
         // For quantized types, we scale by block size/type size. But
         // this path is also used for bf16->bf16 for example, where the
@@ -12563,6 +12572,10 @@ static void ggml_vk_op_f32(ggml_backend_vk_context * ctx, vk_context& subctx, co
     case GGML_OP_CONV_2D_DW:
         {
             uint32_t ne = ggml_nelements(dst);
+            if (op == GGML_OP_CPY && !ggml_is_quantized(dst->type) && ggml_type_size(dst->type) == 8) {
+                // matches ggml_vk_cpy(): 8-byte elements are copied as 2 x 4-byte units
+                ne *= 2;
+            }
             if (op == GGML_OP_CPY && ggml_is_quantized(src0->type) && ggml_is_quantized(dst->type)) {
                 // Convert from number of logical elements to 2- or 4-byte units.
                 ne /= ggml_blck_size(src0->type);
@@ -13463,7 +13476,10 @@ static void ggml_vk_repeat_back(ggml_backend_vk_context * ctx, vk_context& subct
 
 static void ggml_vk_cpy(ggml_backend_vk_context * ctx, vk_context& subctx, const ggml_tensor * src0, ggml_tensor * dst) {
     uint32_t ne = (uint32_t)ggml_nelements(src0);
-    if (ggml_is_quantized(src0->type) && ggml_is_quantized(dst->type)) {
+    if (!ggml_is_quantized(src0->type) && ggml_type_size(src0->type) == 8) {
+        // 8-byte types are copied as 2 x 4-byte units (see ggml_vk_get_cpy_pipeline)
+        ne *= 2;
+    } else if (ggml_is_quantized(src0->type) && ggml_is_quantized(dst->type)) {
         // Convert from number of logical elements to 2- or 4-byte units.
         ne /= ggml_blck_size(src0->type);
         if ((ggml_type_size(src0->type) % 4) == 0) {
