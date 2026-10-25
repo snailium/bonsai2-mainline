@@ -21,13 +21,9 @@ kernel void kernel_gated_delta_net_impl(
         device const char * write_rows,
         device       char * state_dst,
         device       char * dst,
-<<<<<<< prism
         device const char * raw_dt_bias,
         device const char * raw_a,
 ||||||| base
-=======
-        device       char * dst_fuse,
->>>>>>> v0.7.0
         uint3 tgpig[[threadgroup_position_in_grid]],
         uint3 tpitg[[thread_position_in_threadgroup]],
         uint3   ntg[[threads_per_threadgroup]])  {
@@ -165,7 +161,6 @@ kernel void kernel_gated_delta_net_impl(
         if (K > 1) {
             const int target_slot = (int)args.ne22 - 1 - (int)t;
             if (target_slot >= 0 && target_slot < (int)K) {
-<<<<<<< prism
                 // always populate the op's own snapshot output: the fold must
                 // not leave the documented output region uninitialized for
                 // other consumers (or output/eval callbacks)
@@ -176,11 +171,6 @@ kernel void kernel_gated_delta_net_impl(
                 device float * dst_state = (device float *) (dst) + attn_size + (uint)target_slot * state_size_per_snap + state_out_base;
                 FOR_UNROLL (short j = 0; j < NSG; j++) {
                     const short is = tx*NSG + j;
-=======
-                device float * dst_state = (device float *)state_out + (uint)target_slot * slot_stride + state_out_base;
-                FOR_UNROLL (short j = 0; j < NSG; j++) {
-                    const short is = tx*NSG + j;
->>>>>>> v0.7.0
                     dst_state[is] = ls[j];
                 }
 
@@ -202,7 +192,6 @@ kernel void kernel_gated_delta_net_impl(
     }
 
     if (K == 1) {
-<<<<<<< prism
         device float * dst_state = (device float *) (dst) + attn_size + state_out_base;
         FOR_UNROLL (short j = 0; j < SEG; j++) {
             const short is = lane*SEG + j;
@@ -210,11 +199,6 @@ kernel void kernel_gated_delta_net_impl(
         device float * dst_state = (device float *) (dst) + attn_size + state_out_base;
         FOR_UNROLL (short j = 0; j < NSG; j++) {
             const short is = tx*NSG + j;
-=======
-        device float * dst_state = (device float *)state_out + state_out_base;
-        FOR_UNROLL (short j = 0; j < NSG; j++) {
-            const short is = tx*NSG + j;
->>>>>>> v0.7.0
             dst_state[is] = ls[j];
         }
 

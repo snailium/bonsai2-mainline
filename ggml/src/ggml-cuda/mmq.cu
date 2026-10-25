@@ -99,55 +99,11 @@ static void ggml_cuda_mul_mat_q_switch_type(ggml_backend_cuda_context & ctx, con
     }
 }
 
-<<<<<<< prism
 static size_t ggml_cuda_mmq_q8_buffer_size(
         ggml_type type, bool fallback, int cc,
         int64_t ne10_padded, int64_t ne11, int64_t ne12, int64_t ne13);
 
 ||||||| base
-=======
-// overrides the src1 precision requested by the graph, "auto" keeps the requested one
-static ggml_prec ggml_cuda_mmq_get_prec_env() {
-    const char * env_c = getenv("GGML_CUDA_MMQ_PREC");
-    if (env_c == nullptr) {
-        return GGML_PREC_UNDEFINED;
-    }
-    std::string env_cpp = env_c;
-    for (char & c : env_cpp) {
-        c = std::tolower(c);
-    }
-    if (env_cpp == "q4") {
-        return GGML_PREC_Q4;
-    }
-    if (env_cpp == "q8") {
-        return GGML_PREC_Q8;
-    }
-    if (env_cpp != "auto") {
-        GGML_LOG_WARN("%s: Unknown value for GGML_CUDA_MMQ_PREC: '%s'. Available: 'q4', 'q8', 'auto'.\n", __func__, env_cpp.c_str());
-    }
-    return GGML_PREC_UNDEFINED;
-}
-
-// src1 is quantized to Q8_1 unless the FP4 types can use 4-bit activations, in which case they
-// default to the native W4A4 instructions on Blackwell.
-static ggml_prec ggml_cuda_mmq_get_prec_src1(const ggml_tensor * src0, const ggml_tensor * dst, const int cc) {
-    static const ggml_prec prec_env = ggml_cuda_mmq_get_prec_env();
-
-    ggml_prec prec = prec_env;
-    if (prec == GGML_PREC_UNDEFINED) {
-        prec = (ggml_prec) ggml_get_op_params_i32(dst, 3);
-    }
-
-    // Q4 only for the FP4 types on Blackwell
-    GGML_ASSERT(prec == GGML_PREC_UNDEFINED || prec == GGML_PREC_Q8 || prec == GGML_PREC_Q4);
-    const bool can_use_q4 = (src0->type == GGML_TYPE_NVFP4 || src0->type == GGML_TYPE_MXFP4) && blackwell_mma_available(cc);
-    if (prec == GGML_PREC_Q8 || !can_use_q4) {
-        return GGML_PREC_Q8;
-    }
-    return GGML_PREC_Q4;
-}
-
->>>>>>> v0.7.0
 void ggml_cuda_mul_mat_q(
         ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * ids,
         ggml_tensor * dst, const ggml_tensor * gate,
@@ -255,7 +211,6 @@ void ggml_cuda_mul_mat_q(
         * src1_load_chunk_size;
 
     if (!ids) {
-<<<<<<< prism
         const size_t nbytes_src1_q8_1 = use_native_fp4 ?
             ne13*ne12*ne11*ne10_padded*y_block_size/y_values_per_block +
                 ggml_cuda_mmq_get_J_max(src0->type, fallback, cc, ne11)*sizeof(block_q8_1_mmq) :
@@ -267,10 +222,6 @@ void ggml_cuda_mul_mat_q(
         const size_t nbytes_src1_q8_1 = ne13*ne12 * ne11*ne10_padded * y_block_size/y_values_per_block +
             ggml_cuda_mmq_get_J_max(src0->type, fallback, cc, ne11) * sizeof(block_q8_1_mmq);
         ggml_cuda_pool_alloc<char> src1_q8_1(ctx.pool(), nbytes_src1_q8_1);
-=======
-        const size_t nbytes_src1_q8_1 = ne13*ne12 * ne11*ne10_padded * y_block_size/y_values_per_block + src1_q8_1_padding;
-        ggml_cuda_pool_alloc<char> src1_q8_1(ctx.pool(), nbytes_src1_q8_1);
->>>>>>> v0.7.0
         ggml_cuda_pool_alloc<float> src1_scale(ctx.pool());
         if (src0->type == GGML_TYPE_NVFP4 && use_native_fp4) {
             src1_scale.alloc(ne13*ne12*ne11);

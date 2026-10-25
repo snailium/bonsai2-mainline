@@ -19,14 +19,10 @@
 #include "fattn-vec.hpp"
 #include "fattn.hpp"
 #include "fattn-onednn.hpp"
-<<<<<<< prism
 #include "fattn-dec.hpp"
 
 ||||||| base
 
-=======
-#include "fattn-sparse.hpp"
->>>>>>> v0.7.0
 
 #define FATTN_VEC_CASE(D, type_K, type_V)                                                                        \
     {                                                                                                            \
@@ -283,21 +279,12 @@ static best_fattn_kernel ggml_sycl_get_best_fattn_kernel(const int device, const
                 }
             }
         } else {
-<<<<<<< prism
             // like the CUDA backend: with GQA packing available, the tile kernel reads each quantized K/V head once
             // for all its query heads; the vec kernel re-reads it per query head (gqa_ratio x the KV traffic)
             static const bool gqa_tile = ggml_sycl_get_env("GGML_SYCL_FA_QUANT_GQA_TILE", 1) != 0;
             if (Q->ne[1] <= 2 && !(gqa_tile && gqa_opt_applies)) {
 ||||||| base
             if (Q->ne[1] <= 2) {
-=======
-            if (Q->ne[1] <= 2) {
-                // TILE is faster for quantized KV decode on Xe2 (BMG); keep VEC on untested archs
-                const gpu_arch arch = ggml_sycl_info().devices[device].hw_info.arch;
-                if (arch == gpu_arch::intel_gpu_bmg_g21 || arch == gpu_arch::intel_gpu_bmg_g31) {
-                    return BEST_FATTN_KERNEL_TILE;
-                }
->>>>>>> v0.7.0
                 return BEST_FATTN_KERNEL_VEC;
             }
         }

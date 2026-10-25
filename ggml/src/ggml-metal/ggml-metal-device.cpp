@@ -636,14 +636,9 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_dsv4_hc(ggml_met
     return res;
 }
 
-<<<<<<< prism
 ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_ssm_conv(ggml_metal_library_t lib, const ggml_tensor * op, bool silu) {
 ||||||| base
 ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_ssm_conv(ggml_metal_library_t lib, const ggml_tensor * op) {
-=======
-ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_ssm_conv(
-        ggml_metal_library_t lib, const ggml_tensor * op, int32_t nc, bool use_silu) {
->>>>>>> v0.7.0
     GGML_ASSERT(op->src[0]->type == GGML_TYPE_F32);
     GGML_ASSERT(op->src[1]->type == GGML_TYPE_F32);
 
@@ -660,17 +655,12 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_ssm_conv(
     }
 
     snprintf(base, 256, "kernel_ssm_conv_%s_%s%s", ggml_type_name(op->src[0]->type), ggml_type_name(op->src[1]->type), suffix);
-<<<<<<< prism
     snprintf(name, 256, "%s_silu=%d", base, silu ? 1 : 0);
 ||||||| base
     snprintf(name, 256, "%s", base);
-=======
-    snprintf(name, 256, "%s_nc=%d_silu=%d", base, nc, use_silu ? 1 : 0);
->>>>>>> v0.7.0
 
     ggml_metal_pipeline_with_params res = ggml_metal_library_get_pipeline(lib, name);
     if (!res.pipeline) {
-<<<<<<< prism
         ggml_metal_cv_t cv = ggml_metal_cv_init();
 
         ggml_metal_cv_set_bool(cv, silu, FC_SSM_CONV_SILU);
@@ -680,28 +670,14 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_ssm_conv(
         ggml_metal_cv_free(cv);
 ||||||| base
         res = ggml_metal_library_compile_pipeline(lib, base, name, nullptr);
-=======
-        ggml_metal_cv_t cv = ggml_metal_cv_init();
-        ggml_metal_cv_set_bool(cv, use_silu, FC_SSM_CONV + 1);
-        ggml_metal_cv_set_int32(cv, nc,      FC_SSM_CONV + 2);
-
-        res = ggml_metal_library_compile_pipeline(lib, base, name, cv);
-
-        ggml_metal_cv_free(cv);
->>>>>>> v0.7.0
     }
 
     return res;
 }
 
-<<<<<<< prism
 ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_ssm_conv_batched(ggml_metal_library_t lib, const ggml_tensor * op, int ssm_conv_bs, bool silu) {
 ||||||| base
 ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_ssm_conv_batched(ggml_metal_library_t lib, const ggml_tensor * op, int ssm_conv_bs) {
-=======
-ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_ssm_conv_batched(
-        ggml_metal_library_t lib, const ggml_tensor * op, int ssm_conv_bs, int32_t nc, bool use_silu) {
->>>>>>> v0.7.0
     GGML_ASSERT(op->src[0]->type == GGML_TYPE_F32);
     GGML_ASSERT(op->src[1]->type == GGML_TYPE_F32);
 
@@ -717,26 +693,17 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_ssm_conv_batched
     }
 
     snprintf(base, 256, "kernel_ssm_conv_%s_%s_batched%s", ggml_type_name(op->src[0]->type), ggml_type_name(op->src[1]->type), suffix);
-<<<<<<< prism
     snprintf(name, 256, "%s_ssm_conv_bs=%d_silu=%d", base, ssm_conv_bs, silu ? 1 : 0);
 ||||||| base
     snprintf(name, 256, "%s_ssm_conv_bs=%d", base, ssm_conv_bs);
-=======
-    snprintf(name, 256, "%s_ssm_conv_bs=%d_nc=%d_silu=%d", base, ssm_conv_bs, nc, use_silu ? 1 : 0);
->>>>>>> v0.7.0
 
     ggml_metal_pipeline_with_params res = ggml_metal_library_get_pipeline(lib, name);
     if (!res.pipeline) {
         ggml_metal_cv_t cv = ggml_metal_cv_init();
 
         ggml_metal_cv_set_int16(cv, ssm_conv_bs, FC_SSM_CONV + 0);
-<<<<<<< prism
         ggml_metal_cv_set_bool (cv, silu,        FC_SSM_CONV_SILU);
 ||||||| base
-=======
-        ggml_metal_cv_set_bool(cv, use_silu,     FC_SSM_CONV + 1);
-        ggml_metal_cv_set_int32(cv, nc,          FC_SSM_CONV + 2);
->>>>>>> v0.7.0
 
         res = ggml_metal_library_compile_pipeline(lib, base, name, cv);
 
@@ -1823,24 +1790,16 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_argsort_merge(gg
     return res;
 }
 
-<<<<<<< prism
 ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_fwht(ggml_metal_library_t lib, int n, bool src_f16, bool swiglu) {
 ||||||| base
 ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_fwht(ggml_metal_library_t lib, int n) {
-=======
-ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_fwht(ggml_metal_library_t lib, int n, ggml_type tsrc) {
->>>>>>> v0.7.0
     char base[256];
     char name[256];
 
-<<<<<<< prism
     GGML_ASSERT(!(swiglu && src_f16));
     snprintf(base, 256, "kernel_fwht_%s%s_%d", swiglu ? "swiglu_" : "", src_f16 ? "f16" : "f32", n);
 ||||||| base
     snprintf(base, 256, "kernel_fwht_f32_%d", n);
-=======
-    snprintf(base, 256, "kernel_fwht_%s_%d", ggml_type_name(tsrc), n);
->>>>>>> v0.7.0
     snprintf(name, 256, "%s", base);
 
     ggml_metal_pipeline_with_params res = ggml_metal_library_get_pipeline(lib, name);

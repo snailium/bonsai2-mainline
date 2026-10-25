@@ -1155,7 +1155,6 @@ ggml_metal_device_t ggml_metal_device_init(int device, int n_devices) {
                     dev->props.has_bfloat = false;
                 }
 
-<<<<<<< prism
 #if !GGML_METAL_EMBED_LIBRARY
             // default.metallib has no tensor kernels, so tensor dispatch would use the wrong tile sizes
             if (dev->props.has_tensor) {
@@ -1191,12 +1190,6 @@ ggml_metal_device_t ggml_metal_device_init(int device, int n_devices) {
                 GGML_LOG_INFO("%s: tensor API disabled for pre-M5 and pre-A19 devices\n", __func__);
                 dev->props.has_tensor = false;
             }
-=======
-                dev->props.has_tensor = [dev->mtl_device supportsFamily:MTLGPUFamilyMetal4_GGML];
-                if (getenv("GGML_METAL_TENSOR_DISABLE") != NULL) {
-                    dev->props.has_tensor = false;
-                }
->>>>>>> v0.7.0
 
                 // note: disable the tensor API by default for old chips because with the current implementation it is not useful
                 // - M2 Ultra:   ~5% slower
@@ -1905,7 +1898,6 @@ bool ggml_metal_device_supports_op(ggml_metal_device_t dev, const struct ggml_te
                     has_simdgroup_reduction, op, true,
                     ggml_metal_op_mul_mat_use_mm(op, has_simdgroup_mm));
         case GGML_OP_MUL_MAT_ID:
-<<<<<<< prism
             if (op->op == GGML_OP_MUL_MAT &&
                 ggml_get_op_params_i32(op, 1) == GGML_HINT_SRC0_IS_HADAMARD &&
                 op->src[1]->type == GGML_TYPE_F16 &&
@@ -1915,11 +1907,6 @@ bool ggml_metal_device_supports_op(ggml_metal_device_t dev, const struct ggml_te
             return has_simdgroup_reduction && op->src[0]->type != GGML_TYPE_NVFP4;
 ||||||| base
             return has_simdgroup_reduction && op->src[0]->type != GGML_TYPE_NVFP4;
-=======
-            return ggml_metal_supports_mul_mat_op(
-                    has_simdgroup_reduction, op, false,
-                    ggml_metal_op_mul_mat_id_use_mm(op, has_simdgroup_mm));
->>>>>>> v0.7.0
         case GGML_OP_SET:
         case GGML_OP_CPY:
         case GGML_OP_DUP:
