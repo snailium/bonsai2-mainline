@@ -1673,7 +1673,10 @@ private:
                 /* reasoning_budget      */ params_base.sampling.reasoning_budget_tokens,
                 /* reasoning_budget_msg  */ params_base.sampling.reasoning_budget_message,
                 /* media_path            */ params_base.media_path,
-                /* force_pure_content    */ params_base.force_pure_content_parser
+                /* force_pure_content    */ params_base.force_pure_content_parser,
+                /* reasoning_effort_allow    */ params_base.reasoning_effort_allow,
+                /* reasoning_effort_fallback */ params_base.reasoning_effort_fallback,
+                /* reasoning_max_tok_floor   */ params_base.reasoning_max_tokens_floor
             };
 
             {
@@ -2172,18 +2175,9 @@ private:
                 });
             }
         } else {
-            std::vector<llama_token_data> cur = get_token_probabilities(ctx_tgt, idx, n_probs_request);
-            const size_t max_probs = cur.size();
-            const size_t n_probs = std::min(max_probs, n_probs_request);
-
-            // set probability for sampled token
-            for (size_t i = 0; i < max_probs; i++) {
-                // set probability for sampled token
-                if (cur[i].id == result.tok) {
-                    result.prob = cur[i].p;
-                    break;
-                }
-            }
+            // also sets the probability for the sampled token
+            std::vector<llama_token_data> cur = get_token_probabilities(ctx_tgt, idx, n_probs_request, result.tok, &result.prob);
+            const size_t n_probs = std::min(cur.size(), n_probs_request);
 
             // set probability for top n_probs tokens
             result.probs.reserve(n_probs);
