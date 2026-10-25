@@ -9,17 +9,18 @@
 #define QBLOCK_X4 1
 #include "types.glsl"
 
-layout(constant_id = 0) const uint BLOCK_SIZE = 32;
+layout(constant_id = 0) const uint BLOCK_SIZE = 64;
 layout(constant_id = 1) const uint N = 1024;
+layout(constant_id = 2) const uint ROWS = 4;
 
-// 32 threads in subgroup (1 warp per 1024-element row)
-layout(local_size_x = 32, local_size_y = 1, local_size_z = 1) in;
+layout(local_size_x_id = 0, local_size_y_id = 2, local_size_z = 1) in;
 
 layout(push_constant) uniform parameter
 {
     uint n_rows;
     uint src_offset;
     uint signs_offset;
+    uint signs_ne;
     float scale;
 } p;
 
@@ -27,45 +28,48 @@ layout(binding = 0, std430) readonly buffer A { float data_a[]; };
 layout(binding = 1, std430) writeonly buffer D { block_q8_1_x4 data_b[]; };
 layout(binding = 2, std430) readonly buffer S { float data_s[]; };
 
-const uint EL_W = N / BLOCK_SIZE; // 1024 / 32 = 32 elements per thread
+const uint EL_W = N / BLOCK_SIZE; // 16 for wave64, 32 for wave32
 
 void main() {
     const uint tid = gl_SubgroupInvocationID;
-    const uint row = gl_WorkGroupID.x;
+    const uint row_id = gl_SubgroupID;
+    const uint row = gl_WorkGroupID.x * gl_WorkGroupSize.y + row_id;
 
     if (row >= p.n_rows) {
         return;
     }
 
     const uint row_offset = row * N;
+    const uint signs_base = row_offset % p.signs_ne;
 
     // 1. Load data_a * data_s * scale into registers
-    float reg[32];
+    float reg[EL_W];
     [[unroll]]
-    for (uint i = 0; i < 32; ++i) {
-        const uint idx = row_offset + i * 32 + tid;
-        const float s = data_s[p.signs_offset + idx];
+    for (uint i = 0; i < EL_W; ++i) {
+        const uint in_row = i * BLOCK_SIZE + tid;
+        const uint idx = row_offset + in_row;
+        const float s = data_s[p.signs_offset + signs_base + in_row];
         const float a = data_a[p.src_offset + idx];
         reg[i] = a * s * p.scale;
     }
 
-    // 2. Intra-subgroup FWHT butterfly (stages h = 1, 2, 4, 8, 16)
+    // 2. Intra-subgroup FWHT butterfly (stages h = 1 .. BLOCK_SIZE/2)
     [[unroll]]
-    for (uint h = 1; h < 32; h <<= 1) {
+    for (uint h = 1; h < BLOCK_SIZE; h <<= 1) {
         [[unroll]]
-        for (uint j = 0; j < 32; ++j) {
+        for (uint j = 0; j < EL_W; ++j) {
             const float val = reg[j];
             const float other = subgroupShuffleXor(val, h);
             reg[j] = (tid & h) == 0 ? (val + other) : (other - val);
         }
     }
 
-    // 3. Inter-element FWHT butterfly across registers (stages h = 32, 64, 128, 256, 512)
+    // 3. Inter-element FWHT butterfly across registers (stages h = BLOCK_SIZE .. 512)
     [[unroll]]
-    for (uint h = 32; h < N; h <<= 1) {
-        const uint step = h / 32;
+    for (uint h = BLOCK_SIZE; h < N; h <<= 1) {
+        const uint step = h / BLOCK_SIZE;
         [[unroll]]
-        for (uint j = 0; j < 32; j += 2 * step) {
+        for (uint j = 0; j < EL_W; j += 2 * step) {
             [[unroll]]
             for (uint k = 0; k < step; ++k) {
                 const float x = reg[j + k];
@@ -76,19 +80,24 @@ void main() {
         }
     }
 
-    // 4. Quantize to Q8_1 block_q8_1_x4 directly in-register!
-    // Row r output starts at: row * (N / 128) = row * 8
-    const uint base_x4 = row * 8;
+    // 4. Pure in-register Q8_1 quantization (zero shared memory, zero barriers!)
+    // For BLOCK_SIZE = 64 (wave64), each reg[j] across the 64 lanes holds TWO 32-element Q8_1 blocks:
+    //   lanes 0..31  hold block (2*j + 0)
+    //   lanes 32..63 hold block (2*j + 1)
+    // For BLOCK_SIZE = 32 (wave32), each reg[j] across the 32 lanes holds ONE 32-element Q8_1 block:
+    //   lanes 0..31  hold block j
+    const uint blocks_per_j = BLOCK_SIZE / 32; // 2 for wave64, 1 for wave32
+    const uint half_id      = tid >> 5;        // 0 for lanes 0..31, 1 for lanes 32..63
+    const uint lane_in_blk  = tid & 31u;       // 0..31 within the 32-element Q8_1 block
+    const uint lane_pair    = tid & ~3u;
+    const uint base_x4      = row * 8;
 
-    // A 1024-element row contains 32 blocks of 32 elements.
-    // Each block b in 0..31 spans elements [b * 32 .. b * 32 + 31].
-    // Thread tid in 0..31 holds element (b * 32 + tid), which is exactly reg[b]!
     [[unroll]]
-    for (uint b = 0; b < 32; ++b) {
-        const float val = reg[b];
+    for (uint j = 0; j < EL_W; ++j) {
+        const float val = reg[j];
         const float abs_val = abs(val);
 
-        // Find absolute max across all 32 threads in block b
+        // 32-wide clustered reduction automatically partitions wave64 into [0..31] and [32..63]!
         const float amax = subgroupClusteredMax(abs_val, 32);
         const float d = amax / 127.0f;
         const float d_inv = d != 0.0f ? 1.0f / d : 0.0f;
@@ -96,23 +105,22 @@ void main() {
         const float q = round(val * d_inv);
         const float sum = subgroupClusteredAdd(q, 32);
 
-        // SubgroupInvocationID tid:
-        // In block_q8_1, 32 elements are packed into 8 int32 (4 int8 per int32).
         const int8_t q_i8 = int8_t(clamp(int(q), -127, 127));
-        const int8_t q0 = int8_t(subgroupShuffle(float(q_i8), (tid & ~3u) + 0));
-        const int8_t q1 = int8_t(subgroupShuffle(float(q_i8), (tid & ~3u) + 1));
-        const int8_t q2 = int8_t(subgroupShuffle(float(q_i8), (tid & ~3u) + 2));
-        const int8_t q3 = int8_t(subgroupShuffle(float(q_i8), (tid & ~3u) + 3));
+        const int8_t q0 = int8_t(subgroupShuffle(float(q_i8), lane_pair + 0));
+        const int8_t q1 = int8_t(subgroupShuffle(float(q_i8), lane_pair + 1));
+        const int8_t q2 = int8_t(subgroupShuffle(float(q_i8), lane_pair + 2));
+        const int8_t q3 = int8_t(subgroupShuffle(float(q_i8), lane_pair + 3));
 
-        const uint x4_idx = base_x4 + (b / 4);
-        const uint inner_b = b % 4;
+        const uint b = j * blocks_per_j + half_id;
+        const uint x4_idx  = base_x4 + (b >> 2);
+        const uint inner_b = b & 3u;
 
-        if ((tid & 3u) == 0) {
-            const uint iqs = tid / 4; // 0..7
+        if ((lane_in_blk & 3u) == 0) {
+            const uint iqs = lane_in_blk >> 2; // 0..7
             data_b[x4_idx].qs[inner_b * 8 + iqs] = pack32(i8vec4(q0, q1, q2, q3));
         }
 
-        if (tid == 0) {
+        if (lane_in_blk == 0) {
             data_b[x4_idx].ds[inner_b] = f16vec2(vec2(d, sum * d));
         }
     }

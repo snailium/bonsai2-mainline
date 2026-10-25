@@ -1437,6 +1437,7 @@ struct vk_op_fwht_signed_quantize_q8_1_push_constants {
     uint32_t n_rows;
     uint32_t src_offset;
     uint32_t signs_offset;
+    uint32_t signs_ne;      // width of the broadcast sign vector (one activation row)
     float scale;
 };
 
@@ -2460,6 +2461,7 @@ struct ggml_backend_vk_context {
     bool fused_topk_moe_scale {};
     // set when the current node leads a MUL -> RESHAPE -> MUL_MAT(hadamard) fusion
     bool fused_fwht_signed {};
+    std::vector<const ggml_tensor *> elided_fwht_mms;
 
     // for GGML_VK_PERF_LOGGER
     std::unique_ptr<vk_perf_logger> perf_logger;
@@ -5612,8 +5614,10 @@ static void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
     } else {
         ggml_vk_create_pipeline(device, device->pipeline_quantize_q8_1_x4, "quantize_q8_1_x4", quantize_q8_1_x4_len, quantize_q8_1_x4_data, "main", 2, sizeof(vk_quantize_q8_1_push_constants), {32 * device->subgroup_size / 8, 1, 1}, { device->subgroup_size }, 1);
     }
-    if (device->subgroup_size == 32) {
-        ggml_vk_create_pipeline(device, device->pipeline_fwht_signed_quantize_q8_1, "fwht_signed_quantize_q8_1", fwht_signed_quantize_q8_1_len, fwht_signed_quantize_q8_1_data, "main", 3, sizeof(vk_op_fwht_signed_quantize_q8_1_push_constants), {32, 1, 1}, { 32, 1024 }, 1);
+    if ((device->subgroup_size == 32 || device->subgroup_size == 64) &&
+        device->subgroup_size_control && device->subgroup_require_full_support &&
+        getenv("GGML_VK_NO_FWHT_Q8") == nullptr) {
+        ggml_vk_create_pipeline(device, device->pipeline_fwht_signed_quantize_q8_1, "fwht_signed_quantize_q8_1", fwht_signed_quantize_q8_1_len, fwht_signed_quantize_q8_1_data, "main", 3, sizeof(vk_op_fwht_signed_quantize_q8_1_push_constants), {1, 1, 1}, { device->subgroup_size, 1024, GGML_VK_FWHT_ROWS }, 1, true, true, device->subgroup_size);
     }
 
     for (uint32_t i = 0; i < p021_max_gqa_ratio; ++i) {
@@ -9346,7 +9350,7 @@ static vk_pipeline ggml_vk_get_quantize_pipeline(ggml_backend_vk_context * ctx, 
     }
 }
 
-static bool ggml_vk_find_signed_fwht_srcs(const ggml_tensor * src1, const ggml_tensor ** out_x, const ggml_tensor ** out_signs) {
+static bool ggml_vk_find_signed_fwht_srcs(const ggml_backend_vk_context * ctx, const ggml_tensor * src1, const ggml_tensor ** out_x, const ggml_tensor ** out_signs) {
     if (!src1 || src1->type != GGML_TYPE_F32) return false;
     const ggml_tensor * mm = nullptr;
     if (src1->op == GGML_OP_RESHAPE && src1->src[0] && src1->src[0]->op == GGML_OP_MUL_MAT) {
@@ -9355,6 +9359,11 @@ static bool ggml_vk_find_signed_fwht_srcs(const ggml_tensor * src1, const ggml_t
         mm = src1;
     }
     if (!mm || ggml_get_op_params_i32(mm, 1) != GGML_HINT_SRC0_IS_HADAMARD) {
+        return false;
+    }
+    // Only fuse if the upstream MUL -> RESHAPE -> MUL_MAT(hadamard) node was elided!
+    // Otherwise the upstream MUL / FWHT already executed and may have overwritten x->data in-place.
+    if (std::find(ctx->elided_fwht_mms.begin(), ctx->elided_fwht_mms.end(), mm) == ctx->elided_fwht_mms.end()) {
         return false;
     }
     const ggml_tensor * rot = mm->src[0];
@@ -9369,8 +9378,8 @@ static bool ggml_vk_find_signed_fwht_srcs(const ggml_tensor * src1, const ggml_t
     if (mul->op != GGML_OP_MUL || !mul->src[0] || !mul->src[1]) {
         return false;
     }
-    const ggml_tensor * x = mul->src[0];
-    const ggml_tensor * signs = mul->src[1];
+    const ggml_tensor * x     = ggml_are_same_shape(mul, mul->src[0]) ? mul->src[0] : mul->src[1];
+    const ggml_tensor * signs = (x == mul->src[0]) ? mul->src[1] : mul->src[0];
     if (x->type != GGML_TYPE_F32 || signs->type != GGML_TYPE_F32) {
         return false;
     }
@@ -9392,7 +9401,6 @@ static void ggml_vk_fwht_signed_quantize_q8_1(
 
     vk_pipeline pipeline = ctx->device->pipeline_fwht_signed_quantize_q8_1;
     GGML_ASSERT(pipeline != nullptr);
-
     const uint32_t n_rows = ne / 1024;
     GGML_ASSERT(ne % 1024 == 0);
 
@@ -9403,11 +9411,15 @@ static void ggml_vk_fwht_signed_quantize_q8_1(
 
     vk_op_fwht_signed_quantize_q8_1_push_constants pc;
     pc.n_rows = n_rows;
-    pc.src_offset = x_buf.offset / sizeof(float);
-    pc.signs_offset = signs_buf.offset / sizeof(float);
+    // The subbuffer offset is already aligned down and used as the descriptor offset,
+    // so the shader must only add the misaligned remainder (see ggml_vk_fwht_signed).
+    pc.src_offset = get_misalign_bytes(ctx, x) / sizeof(float);
+    pc.signs_offset = get_misalign_bytes(ctx, signs) / sizeof(float);
+    pc.signs_ne = (uint32_t) signs->ne[0];
     pc.scale = 1.0f / sqrtf(1024.0f);
 
-    ggml_vk_dispatch_pipeline(ctx, subctx, pipeline, { x_buf, out_buf, signs_buf }, pc, { n_rows, 1, 1 });
+    const uint32_t groups_x = CEIL_DIV(n_rows, GGML_VK_FWHT_ROWS);
+    ggml_vk_dispatch_pipeline(ctx, subctx, pipeline, { x_buf, out_buf, signs_buf }, pc, { groups_x, 1, 1 });
     ggml_vk_sync_buffers(ctx, subctx);
 }
 
@@ -9679,7 +9691,8 @@ static void ggml_vk_mul_mat_q_f16(ggml_backend_vk_context * ctx, vk_context& sub
             const ggml_tensor * fwht_x = nullptr;
             const ggml_tensor * fwht_signs = nullptr;
             if (ctx->device->pipeline_fwht_signed_quantize_q8_1 != nullptr &&
-                ggml_vk_find_signed_fwht_srcs(src1, &fwht_x, &fwht_signs) &&
+                getenv("GGML_VK_NO_FWHT_Q8") == nullptr &&   // ARC-LAB: A/B switch
+                ggml_vk_find_signed_fwht_srcs(ctx, src1, &fwht_x, &fwht_signs) &&
                 y_ne % 1024 == 0) {
                 ggml_vk_fwht_signed_quantize_q8_1(ctx, subctx, fwht_x, fwht_signs, ggml_vk_subbuffer(ctx, d_Y, 0), y_ne);
             } else {
@@ -9979,7 +9992,8 @@ static void ggml_vk_mul_mat_vec_q_f16(ggml_backend_vk_context * ctx, vk_context&
             const ggml_tensor * fwht_x = nullptr;
             const ggml_tensor * fwht_signs = nullptr;
             if (ctx->device->pipeline_fwht_signed_quantize_q8_1 != nullptr &&
-                ggml_vk_find_signed_fwht_srcs(src1, &fwht_x, &fwht_signs) &&
+                getenv("GGML_VK_NO_FWHT_Q8") == nullptr &&   // ARC-LAB: A/B switch
+                ggml_vk_find_signed_fwht_srcs(ctx, src1, &fwht_x, &fwht_signs) &&
                 y_ne % 1024 == 0) {
                 ggml_vk_fwht_signed_quantize_q8_1(ctx, subctx, fwht_x, fwht_signs, d_Y, y_ne);
             } else {
@@ -10332,6 +10346,7 @@ static void ggml_vk_fwht(ggml_backend_vk_context * ctx, vk_context& subctx, cons
 // MUL(signs) -> RESHAPE -> MUL_MAT(hadamard): apply the sign vector while the transform loads
 // its row, so the separate elementwise pass over the activation is skipped.
 static bool ggml_vk_can_fuse_fwht_signed(const ggml_backend_vk_context * ctx, const struct ggml_cgraph * cgraph, int node_idx) {
+    if (getenv("GGML_VK_NO_FWHT_SIGNED_F32") != nullptr) { return false; }
     if (!ggml_can_fuse_subgraph(cgraph, node_idx, { GGML_OP_MUL, GGML_OP_RESHAPE, GGML_OP_MUL_MAT }, { node_idx + 2 })) {
         return false;
     }
@@ -10362,7 +10377,98 @@ static bool ggml_vk_can_fuse_fwht_signed(const ggml_backend_vk_context * ctx, co
         signs->ne[0] == x->ne[0] && n > 0 && x->ne[0] % n == 0;
 }
 
+// Check if all consumers of mm (directly or via contiguous RESHAPE view) are Q8_1 matmuls
+// that will execute ggml_vk_fwht_signed_quantize_q8_1 directly from x and signs.
+// If so, we elide the F32 fwht_signed dispatch here, which both saves a kernel launch
+// and prevents in-place overwrite of x->data by mm->data!
+static bool ggml_vk_should_elide_fwht_signed_f32(
+    ggml_backend_vk_context * ctx,
+    const struct ggml_cgraph * cgraph,
+    int node_idx) {
+    if (ctx->device->pipeline_fwht_signed_quantize_q8_1 == nullptr ||
+        getenv("GGML_VK_NO_FWHT_Q8") != nullptr ||
+        !ctx->device->integer_dot_product) {
+        return false;
+    }
+    const ggml_tensor * mul = cgraph->nodes[node_idx];
+    const ggml_tensor * mm  = cgraph->nodes[node_idx + 2];
+    if (mm->src[0]->ne[0] != 1024 || (mm->flags & GGML_TENSOR_FLAG_OUTPUT)) {
+        return false;
+    }
+    const ggml_tensor * x     = ggml_are_same_shape(mul, mul->src[0]) ? mul->src[0] : mul->src[1];
+    const ggml_tensor * signs = (x == mul->src[0]) ? mul->src[1] : mul->src[0];
+    if (x->type != GGML_TYPE_F32 || signs->type != GGML_TYPE_F32 ||
+        !ggml_is_contiguous(x) || !ggml_is_contiguous(signs)) {
+        return false;
+    }
+
+    const int i_mm = node_idx + 2;
+    const ggml_tensor * aliases[8] = { mm };
+    int n_aliases = 1;
+    int uses_expected = ggml_node_get_use_count(cgraph, i_mm);
+    int uses_found = 0;
+
+    for (int j = i_mm + 1; j < cgraph->n_nodes; ++j) {
+        const ggml_tensor * t = cgraph->nodes[j];
+        for (int s_idx = 0; s_idx < GGML_MAX_SRC; ++s_idx) {
+            const ggml_tensor * src = t->src[s_idx];
+            if (!src) continue;
+            bool is_alias = false;
+            for (int a = 0; a < n_aliases; ++a) {
+                if (src == aliases[a]) {
+                    is_alias = true;
+                    break;
+                }
+            }
+            if (!is_alias) continue;
+            uses_found++;
+            if (t->op == GGML_OP_RESHAPE && t->src[0] == mm &&
+                ggml_nelements(t) == ggml_nelements(mm) && ggml_is_contiguous(t)) {
+                if (n_aliases >= 8) return false;
+                aliases[n_aliases++] = t;
+                uses_expected += ggml_node_get_use_count(cgraph, j);
+                continue;
+            }
+            if (t->op != GGML_OP_MUL_MAT || s_idx != 1 || !t->src[0]) {
+                return false;
+            }
+            if (ggml_get_op_params_i32(t, 1) == GGML_HINT_SRC0_IS_HADAMARD) {
+                return false;
+            }
+            const ggml_tensor * w = t->src[0];
+            const ggml_tensor * y = t->src[1];
+            if (y->type != GGML_TYPE_F32 || !ggml_is_contiguous(y) || !ggml_vk_dim01_contiguous(y)) {
+                return false;
+            }
+            const uint64_t ne10 = y->ne[0];
+            const uint64_t ne11 = y->ne[1];
+            const uint64_t y_ne = ggml_nelements(y);
+            if ((ne11 * ne10) % 4 != 0 || y_ne % 1024 != 0) {
+                return false;
+            }
+            const bool is_vec = (t->ne[1] == 1 || (t->ne[1] <= mul_mat_vec_max_cols && y->ne[2] * y->ne[3] == 1));
+            if (is_vec) {
+                if (!ggml_vk_should_use_mmvq(ctx->device, w->ne[1], ne11, ne10, w->type)) {
+                    return false;
+                }
+                if (ggml_vk_get_dequantize_mul_mat_vec(ctx, w->type, GGML_TYPE_Q8_1, ne11, t->ne[0], w->ne[0]) == nullptr) {
+                    return false;
+                }
+            } else {
+                if (ggml_vk_get_mul_mat_mat_pipeline(ctx, w->type, GGML_TYPE_Q8_1, (ggml_prec)t->op_params[0]) == nullptr) {
+                    return false;
+                }
+            }
+        }
+    }
+    return uses_found > 0 && uses_found == uses_expected;
+}
+
 static void ggml_vk_fwht_signed(ggml_backend_vk_context * ctx, vk_context& subctx, const struct ggml_cgraph * cgraph, int node_idx) {
+    if (ggml_vk_should_elide_fwht_signed_f32(ctx, cgraph, node_idx)) {
+        ctx->elided_fwht_mms.push_back(cgraph->nodes[node_idx + 2]);
+        return;
+    }
     const ggml_tensor * mul = cgraph->nodes[node_idx];
     const ggml_tensor * mm  = cgraph->nodes[node_idx + 2];
 
@@ -17829,6 +17935,7 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
     ctx->prealloc_y_last_pipeline_used = nullptr;
     ctx->prealloc_y_last_tensor_used = nullptr;
     ctx->prealloc_y_last_decode_vector_staging = false;
+    ctx->elided_fwht_mms.clear();
 
     if (ctx->prealloc_size_add_rms_partials) {
         ggml_vk_preallocate_buffers(ctx, nullptr);
