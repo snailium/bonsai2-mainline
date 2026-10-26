@@ -23,7 +23,6 @@ kernel void kernel_gated_delta_net_impl(
         device       char * dst,
         device const char * raw_dt_bias,
         device const char * raw_a,
-||||||| base
         uint3 tgpig[[threadgroup_position_in_grid]],
         uint3 tpitg[[thread_position_in_threadgroup]],
         uint3   ntg[[threads_per_threadgroup]])  {
@@ -167,10 +166,6 @@ kernel void kernel_gated_delta_net_impl(
                 device float * dst_state = (device float *) (dst) + attn_size + (uint)target_slot * state_size_per_snap + state_out_base;
                 FOR_UNROLL (short j = 0; j < SEG; j++) {
                     const short is = lane*SEG + j;
-||||||| base
-                device float * dst_state = (device float *) (dst) + attn_size + (uint)target_slot * state_size_per_snap + state_out_base;
-                FOR_UNROLL (short j = 0; j < NSG; j++) {
-                    const short is = tx*NSG + j;
                     dst_state[is] = ls[j];
                 }
 
@@ -195,10 +190,6 @@ kernel void kernel_gated_delta_net_impl(
         device float * dst_state = (device float *) (dst) + attn_size + state_out_base;
         FOR_UNROLL (short j = 0; j < SEG; j++) {
             const short is = lane*SEG + j;
-||||||| base
-        device float * dst_state = (device float *) (dst) + attn_size + state_out_base;
-        FOR_UNROLL (short j = 0; j < NSG; j++) {
-            const short is = tx*NSG + j;
             dst_state[is] = ls[j];
         }
 

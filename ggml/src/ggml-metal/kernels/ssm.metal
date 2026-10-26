@@ -3,7 +3,6 @@
 // fused trailing SiLU (the graph's conv output is consumed only by a silu)
 constant bool FC_ssm_conv_silu [[function_constant(FC_SSM_CONV_SILU)]];
 
-||||||| base
 // ref: ggml.c:ggml_compute_forward_ssm_conv_f32
 kernel void kernel_ssm_conv_f32_f32(
         constant ggml_metal_kargs_ssm_conv & args,
@@ -34,8 +33,6 @@ kernel void kernel_ssm_conv_f32_f32(
     }
 
     x[0] = FC_ssm_conv_silu ? sumf / (1.0f + exp(-sumf)) : sumf;
-||||||| base
-    x[0] = sumf;
 }
 
 kernel void kernel_ssm_conv_f32_f32_4(
@@ -67,8 +64,6 @@ kernel void kernel_ssm_conv_f32_f32_4(
     }
 
     x[0] = FC_ssm_conv_silu ? sumf / (1.0f + exp(-sumf)) : sumf;
-||||||| base
-    x[0] = sumf;
 }
 
 constant short FC_ssm_conv_bs   [[function_constant(FC_SSM_CONV + 0)]];
@@ -118,8 +113,6 @@ kernel void kernel_ssm_conv_f32_f32_batched(
     }
 
     x[0] = FC_ssm_conv_silu ? sumf / (1.0f + exp(-sumf)) : sumf;
-||||||| base
-    x[0] = sumf;
 }
 
 kernel void kernel_ssm_conv_f32_f32_batched_4(
@@ -165,8 +158,6 @@ kernel void kernel_ssm_conv_f32_f32_batched_4(
     }
 
     x[0] = FC_ssm_conv_silu ? sumf / (1.0f + exp(-sumf)) : sumf;
-||||||| base
-    x[0] = sumf;
 }
 
 // ref: ggml.c:ggml_compute_forward_ssm_scan_f32, Mamba-2 part

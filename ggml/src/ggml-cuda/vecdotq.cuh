@@ -787,7 +787,6 @@ static __device__ __forceinline__ float vec_dot_q2_0_q8_1(
         const int qx = q2_0_symbols4_hip((uint32_t) q & 0xFFu);
         const int qy = q2_0_symbols4_hip(((uint32_t) q >> 8) & 0xFFu);
 #else
-||||||| base
         // unpack even and odd crumbs into byte values
         const int qe = __byte_perm(0x020100FF, 0x020100FF, q >> 0);
         const int qo = __byte_perm(0x020100FF, 0x020100FF, q >> 2);
@@ -795,7 +794,6 @@ static __device__ __forceinline__ float vec_dot_q2_0_q8_1(
         const int qx = __byte_perm(qe, qo, 0x5140);
         const int qy = __byte_perm(qe, qo, 0x7362);
 #endif
-||||||| base
 
         sumi = ggml_cuda_dp4a(u, qx, sumi);
         sumi = ggml_cuda_dp4a(v, qy, sumi);

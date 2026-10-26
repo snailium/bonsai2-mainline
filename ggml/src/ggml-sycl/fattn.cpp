@@ -21,8 +21,6 @@
 #include "fattn-onednn.hpp"
 #include "fattn-dec.hpp"
 
-||||||| base
-
 
 #define FATTN_VEC_CASE(D, type_K, type_V)                                                                        \
     {                                                                                                            \
@@ -283,8 +281,6 @@ static best_fattn_kernel ggml_sycl_get_best_fattn_kernel(const int device, const
             // for all its query heads; the vec kernel re-reads it per query head (gqa_ratio x the KV traffic)
             static const bool gqa_tile = ggml_sycl_get_env("GGML_SYCL_FA_QUANT_GQA_TILE", 1) != 0;
             if (Q->ne[1] <= 2 && !(gqa_tile && gqa_opt_applies)) {
-||||||| base
-            if (Q->ne[1] <= 2) {
                 return BEST_FATTN_KERNEL_VEC;
             }
         }

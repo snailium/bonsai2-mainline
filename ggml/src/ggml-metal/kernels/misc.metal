@@ -409,9 +409,6 @@ template [[host_name("kernel_snake_bf16")]] kernel void kernel_snake<bfloat>(con
 // same formula as kernel_swiglu, so the GLU output never round-trips through memory.
 template<int N, typename src_t, bool SWIGLU = false>
 kernel void kernel_fwht(
-||||||| base
-template<int N>
-kernel void kernel_fwht_f32(
         constant ggml_metal_kargs_fwht & args,
         device const src_t * src,
         device float * dst,
@@ -453,8 +450,6 @@ kernel void kernel_fwht_f32(
             x = (x / (1.0f + exp(-x)))*float(up[i*NW + lane]);
         }
         reg[i] = x*s*scale;
-||||||| base
-        reg[i] = src[i*NW + lane]*scale;
     }
     for (int i = 1; i < NW; i *= 2) {
         for (int j = 0; j < NE; j++) {
@@ -565,8 +560,6 @@ kernel void kernel_fwht_tg(
         dst[i*NT + tid] = reg[i];
     }
 }
-||||||| base
-typedef decltype(kernel_fwht_f32<64>) kernel_fwht_t;
 
 typedef decltype(kernel_fwht<64, float>) kernel_fwht_f32_t;
 typedef decltype(kernel_fwht<64, half>)  kernel_fwht_f16_t;
@@ -596,11 +589,6 @@ template [[host_name("kernel_fwht_swiglu_f32_1024")]] kernel kernel_fwht_f32_t k
 template [[host_name("kernel_fwht_swiglu_f32_2048")]] kernel kernel_fwht_f32_t kernel_fwht_tg<2048, GGML_METAL_FWHT_TG_NT, float, true>;
 template [[host_name("kernel_fwht_swiglu_f32_4096")]] kernel kernel_fwht_f32_t kernel_fwht_tg<4096, GGML_METAL_FWHT_TG_NT, float, true>;
 template [[host_name("kernel_fwht_swiglu_f32_8192")]] kernel kernel_fwht_f32_t kernel_fwht_tg<8192, GGML_METAL_FWHT_TG_NT, float, true>;
-||||||| base
-template [[host_name("kernel_fwht_f32_64")]]  kernel kernel_fwht_t kernel_fwht_f32<64>;
-template [[host_name("kernel_fwht_f32_128")]] kernel kernel_fwht_t kernel_fwht_f32<128>;
-template [[host_name("kernel_fwht_f32_256")]] kernel kernel_fwht_t kernel_fwht_f32<256>;
-template [[host_name("kernel_fwht_f32_512")]] kernel kernel_fwht_t kernel_fwht_f32<512>;
 
 kernel void kernel_dsv4_hc_comb_f32(
         constant ggml_metal_kargs_dsv4_hc_comb & args,
